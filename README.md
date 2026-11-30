@@ -86,6 +86,8 @@ A yellow `◷` marks an account if its weekly quota resets or a banked reset exp
 
 Press `m` on an Antigravity account to show its other model groups below the account row. Press `m` again to hide them.
 
+If some card rows are hidden, press `↑` or `↓` to scroll through them.
+
 Press `Tab` to move to the next subscription. After the last subscription, `Tab` returns to the first.
 
 Press `Enter` on an account to activate it for its provider. Press `←` to fold the focused group. The folded heading shows its active account. Press `→` to unfold the group. You can also open it with `Enter`.

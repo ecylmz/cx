@@ -395,6 +395,60 @@ func TestCardsSeparateAccountsAndFitShortTerminals(t *testing.T) {
 	}
 }
 
+func TestCardsScrollToAllExpandedModelsOnShortTerminals(t *testing.T) {
+	for _, height := range []int{8, 12} {
+		t.Run(fmt.Sprint(height), func(t *testing.T) {
+			v := layoutTestView(t, 2, 0, termSize{rows: height, cols: 100})
+			for i := range v.accounts {
+				v.accounts[i].Subscription = agyPro
+				v.results[i].Account = v.accounts[i]
+			}
+			weekly := v.results[0].Usage
+			first, last := weekly, weekly
+			first.UsedPercent, last.UsedPercent = 52, 39
+			v.results[0].QuotaGroups = []quotaGroup{
+				{Name: "Gemini Models", Weekly: weekly},
+				{Name: "Claude and GPT models", Weekly: first},
+				{Name: "Gemini 4 Argon", Weekly: last},
+			}
+			_, layout := renderDashboardFrame(v)
+			press := func(key string) string {
+				t.Helper()
+				out := plain(captureStdout(t, func() {
+					_, layout = applyKey(&v, key, layout, false)
+				}))
+				if out != "" && (!strings.Contains(out, "▌  "+v.accounts[0].Email) || strings.Count(out, "\n") >= height) {
+					t.Fatalf("the selected card should stay in bounds while scrolling:\n%s", out)
+				}
+				return out
+			}
+			out := press("m")
+			if strings.Contains(out, "61%") {
+				t.Fatalf("the last quota should initially be below the fold:\n%s", out)
+			}
+			var visited strings.Builder
+			for it := 0; it < 8 && !strings.Contains(out, "61%"); it++ {
+				visited.WriteString(out)
+				out = press("down")
+			}
+			visited.WriteString(out)
+			for _, want := range []string{"Claude and GPT models", "48%", "Gemini 4 Argon", "61%"} {
+				if !strings.Contains(visited.String(), want) {
+					t.Fatalf("scrolling did not reveal %q:\n%s", want, visited.String())
+				}
+			}
+			if out := press("up"); !strings.Contains(out, "Gemini 4 Argon") {
+				t.Fatalf("up should scroll back within the card:\n%s", out)
+			}
+			press("down")
+			out = plain(captureStdout(t, func() { applyKey(&v, "down", layout, false) }))
+			if !strings.Contains(out, "▌  "+v.accounts[1].Email) {
+				t.Fatalf("down should select the next account at the end of the card:\n%s", out)
+			}
+		})
+	}
+}
+
 func TestCardsAlignBankedResetsWithQuotaWindows(t *testing.T) {
 	old := useColor
 	useColor = true
@@ -662,6 +716,40 @@ func TestBankedResetReviewUsesTheSelectedCreditOnlyAfterConfirmation(t *testing.
 	}
 	if action, _ := press("y", false); action != "redeem reset" || v.redeem.account.ID != v.accounts[2].ID || v.redeem.reset.ID != "second-2" {
 		t.Fatalf("use the reviewed reset exactly: %q, %+v", action, v.redeem)
+	}
+}
+
+func TestBankedResetConfirmationRequiresVisibleDetails(t *testing.T) {
+	for _, size := range []termSize{{rows: 5, cols: 100}, {rows: 6, cols: 27}, {rows: 6, cols: 100}} {
+		t.Run(fmt.Sprintf("%dx%d", size.cols, size.rows), func(t *testing.T) {
+			v := layoutTestView(t, 1, 0, size)
+			expiry := time.Now().Add(2 * time.Hour)
+			const title = "Full quota reset"
+			v.results[0].BankedLoaded = true
+			v.results[0].BankedResets = []BankedReset{{ID: "credit", Title: title, ExpiresAt: expiry.Format(time.RFC3339)}}
+			var layout dashboardLayout
+			out := captureStdout(t, func() {
+				_, layout = applyKey(&v, "b", layout, false)
+				_, layout = applyKey(&v, "enter", layout, false)
+			})
+			if v.overlay != overlayRedeemReset {
+				t.Fatalf("Enter should open the review:\n%s", out)
+			}
+			want := ""
+			if size.rows == 6 && size.cols == 100 {
+				want = "redeem reset"
+				for _, detail := range []string{v.accounts[0].Email, title, expiry.Local().Format(localDateLayout(localeName())), "y use this reset"} {
+					if !strings.Contains(plain(out), detail) {
+						t.Errorf("compact review is missing %q:\n%s", detail, out)
+					}
+				}
+			} else if strings.Contains(plain(out), "y use this reset") {
+				t.Errorf("review should hide the confirmation key if any detail is cut:\n%s", out)
+			}
+			if action, _ := applyKey(&v, "y", layout, false); action != want {
+				t.Fatalf("confirmation action = %q, want %q", action, want)
+			}
+		})
 	}
 }
 

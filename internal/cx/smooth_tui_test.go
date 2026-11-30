@@ -76,6 +76,27 @@ func TestDashboardKeepsAccountNotesInTheFooter(t *testing.T) {
 	}
 }
 
+func TestSelectingAnotherAccountShowsItsErrorAfterReset(t *testing.T) {
+	for _, key := range []string{"down", "tab"} {
+		t.Run(key, func(t *testing.T) {
+			v := layoutTestView(t, 2, 0, termSize{rows: 25, cols: 100})
+			if key == "tab" {
+				v.accounts[1].Subscription = agyPro
+				v.results[1].Account = v.accounts[1]
+			}
+			const signIn = "sign-in expired · run cx relogin account1"
+			v.results[1].SignInExpired = true
+			v.results[1].Err = signIn
+			v.resetNotice = "Banked reset used"
+			_, layout := renderDashboardFrame(v)
+			out := plain(captureStdout(t, func() { applyKey(&v, key, layout, false) }))
+			if !strings.Contains(out, signIn) || strings.Contains(out, "Banked reset used") {
+				t.Fatalf("the footer should show the newly selected account's error:\n%s", out)
+			}
+		})
+	}
+}
+
 func TestTerminalSessionUsesAlternateScreenAndSynchronizedOutput(t *testing.T) {
 	for _, seq := range []string{altScreenEnter, altScreenExit, hideCursor, showCursor, disableWrap, enableWrap, syncOutputBegin, syncOutputEnd} {
 		if seq == "" {

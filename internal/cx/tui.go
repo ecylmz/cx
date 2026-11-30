@@ -36,11 +36,13 @@ const (
 // because absolute-row updates are only valid while nothing has scrolled. A
 // cursor repaint uses the same widths and reset times as the rest of the frame.
 type dashboardLayout struct {
-	headerRows []int
-	fits       bool
-	cards      cardLayout
-	banked     []bankedChoice
-	bankedSel  int
+	headerRows                []int
+	fits                      bool
+	cards                     cardLayout
+	cardOffset, cardMaxOffset int
+	banked                    []bankedChoice
+	bankedSel                 int
+	canRedeem                 bool
 }
 
 type termSize struct{ rows, cols int }
@@ -73,6 +75,7 @@ type dashboardView struct {
 	accounts       []Account
 	results        []UsageResult
 	sel            int
+	cardOffset     int
 	footer         string
 	size           termSize
 	refreshedAt    time.Time
@@ -84,6 +87,14 @@ type dashboardView struct {
 	bankedSel      int
 	redeem         bankedChoice
 	resetNotice    string
+}
+
+func (v *dashboardView) selectAccount(sel int) {
+	if sel != v.sel {
+		v.sel = sel
+		v.cardOffset = 0
+		v.resetNotice = ""
+	}
 }
 
 func (v dashboardView) folded(s subscription) bool {
@@ -430,7 +441,7 @@ func applyKey(v *dashboardView, key string, layout dashboardLayout, refreshing b
 	if v.overlay == overlayRedeemReset {
 		switch key {
 		case "y":
-			if !refreshing && (v.size.rows == 0 || v.size.rows >= 5) {
+			if !refreshing && layout.canRedeem {
 				v.overlay = overlayNone
 				return "redeem reset", layout
 			}
@@ -480,7 +491,7 @@ func applyKey(v *dashboardView, key string, layout dashboardLayout, refreshing b
 	switch key {
 	case "tab":
 		if next := nextSubscriptionAccount(v.accounts, v.sel); next != v.sel {
-			v.sel = next
+			v.selectAccount(next)
 			return "", drawDashboardFrame(*v)
 		}
 		return "", layout
@@ -505,6 +516,7 @@ func applyKey(v *dashboardView, key string, layout dashboardLayout, refreshing b
 			return "", layout
 		}
 		id := v.accounts[v.sel].ID
+		v.cardOffset = 0
 		if v.expandedModels[id] {
 			delete(v.expandedModels, id)
 		} else {
@@ -523,9 +535,12 @@ func applyKey(v *dashboardView, key string, layout dashboardLayout, refreshing b
 					v.foldedGroups = make(map[subscription]bool)
 				}
 				v.foldedGroups[p] = !open
-				for !open && !v.groupStart(v.sel) {
-					v.sel--
+				sel := v.sel
+				for !open && !v.groupStart(sel) {
+					sel--
 				}
+				v.selectAccount(sel)
+				v.cardOffset = 0
 				return "", drawDashboardFrame(*v)
 			}
 		}
@@ -551,14 +566,31 @@ func applyKey(v *dashboardView, key string, layout dashboardLayout, refreshing b
 		v.overlay = overlayKeys
 		return "", drawDashboardFrame(*v)
 	}
+	// Up and down visit the hidden rows of a tall card before leaving it.
+	offset := layout.cardOffset
+	switch key {
+	case "up", "k":
+		offset = max(0, offset-1)
+	case "down", "j":
+		offset = min(layout.cardMaxOffset, offset+1)
+	}
+	if offset != layout.cardOffset {
+		v.cardOffset = offset
+		return "", drawDashboardFrame(*v)
+	}
 	oldSel := v.sel
 	visible := v.visibleAccounts()
 	if len(visible) == 0 {
 		return "", layout
 	}
-	v.sel = visible[moveSelection(max(slices.Index(visible, v.sel), 0), len(visible), key)]
-	if v.sel == oldSel {
+	next := visible[moveSelection(max(slices.Index(visible, oldSel), 0), len(visible), key)]
+	if next == oldSel {
 		return "", layout
+	}
+	hadResetNotice := v.resetNotice != ""
+	v.selectAccount(next)
+	if hadResetNotice {
+		return "", drawDashboardFrame(*v)
 	}
 	if update := selectionUpdateString(*v, oldSel, v.sel, layout); update != "" {
 		_, _ = os.Stdout.WriteString(update)
@@ -628,7 +660,7 @@ func renderDashboardFrame(v dashboardView) (string, dashboardLayout) {
 	case overlayBanked:
 		return renderBankedScreen(v)
 	case overlayRedeemReset:
-		return renderRedeemReset(v), dashboardLayout{}
+		return renderRedeemReset(v)
 	case overlaySubscription:
 		return renderSubscriptionMenu(v), dashboardLayout{}
 	}
@@ -671,20 +703,25 @@ func renderDashboardFrame(v dashboardView) (string, dashboardLayout) {
 		dim(dashboardKeys(v.results, v.size.cols, v.showDefaultHint(v.sel))),
 		" " + v.footerNote(),
 	}
+	compact := v.size.rows > 0 && v.size.rows < 10
+	if compact {
+		head = head[:1]
+		foot = foot[1:]
+	}
 
 	start, end := 0, len(blocks)
-	scroll := false
+	showScrollHints := false
 	var groupHeading string
 	if v.size.rows > 0 {
 		// One row of headroom: the frame's last newline would otherwise push
 		// the screen up by one and invalidate every absolute row below.
 		avail := v.size.rows - len(head) - len(foot) - 1
-		if scroll = total > avail; scroll {
+		if showScrollHints = total > avail && avail >= 4; showScrollHints {
 			avail -= 2 // the two scroll hints
 		}
 		selected := slices.Index(visible, v.sel)
 		start, end = blockWindow(blocks, selected, avail)
-		if grouped && start > 0 && !v.groupStart(visible[start]) {
+		if showScrollHints && grouped && start > 0 && !v.groupStart(visible[start]) {
 			used := 0 // the first block's spacer is replaced by the heading
 			for _, block := range blocks[start:end] {
 				used += len(block)
@@ -713,7 +750,7 @@ func renderDashboardFrame(v dashboardView) (string, dashboardLayout) {
 	for _, line := range head {
 		write(line)
 	}
-	if scroll && start > 0 {
+	if showScrollHints && start > 0 {
 		write(scrollHint("↑", start))
 	}
 	if groupHeading != "" {
@@ -728,16 +765,28 @@ func renderDashboardFrame(v dashboardView) (string, dashboardLayout) {
 		}
 		if v.size.rows > 0 {
 			room := v.size.rows - len(foot) - row
-			if scroll && end < len(blocks) {
+			if showScrollHints && end < len(blocks) {
 				room--
 			}
 			if room < len(lines) {
 				cardsClipped = true
-				if room <= headingRows {
+				if room-headingRows < 2 {
 					lines = lines[headingRows:]
 					headingRows = 0
 				}
-				lines = lines[:min(len(lines), max(0, room))]
+				if visible[i] == v.sel && room > headingRows+1 && len(lines) > room {
+					headerEnd := headingRows + 1
+					count := room - headerEnd
+					layout.cardMaxOffset = len(lines) - room
+					layout.cardOffset = min(v.cardOffset, layout.cardMaxOffset)
+					bodyStart := headerEnd + layout.cardOffset
+					lines = append(slices.Clone(lines[:headerEnd]), lines[bodyStart:bodyStart+count]...)
+					if !compact {
+						foot[0] = dim(fmt.Sprintf(" ↑/↓ scroll card · %d–%d of %d", layout.cardOffset+1, layout.cardOffset+count, layout.cardMaxOffset+count))
+					}
+				} else {
+					lines = lines[:min(len(lines), max(0, room))]
+				}
 			}
 		}
 		if len(lines) == 0 {
@@ -748,7 +797,7 @@ func renderDashboardFrame(v dashboardView) (string, dashboardLayout) {
 			write(line)
 		}
 	}
-	if scroll && end < len(blocks) {
+	if showScrollHints && end < len(blocks) {
 		write(scrollHint("↓", len(blocks)-end))
 	}
 	for _, line := range foot {
@@ -989,7 +1038,7 @@ func dashboardKeys(results []UsageResult, cols int, showDefaultHint bool) string
 
 func renderHelpScreen(size termSize, banked, grouped, models bool) string {
 	keys := [][2]string{
-		{"↑ ↓  ·  k j", "move the cursor"},
+		{"↑ ↓  ·  k j", "scroll card rows or select an account"},
 		{"PgUp PgDn", "jump " + fmt.Sprint(pageJump) + " accounts"},
 		{"g  ·  Home", "first account"},
 		{"G  ·  End", "last account"},
@@ -1171,7 +1220,7 @@ func renderBankedScreen(v dashboardView) (string, dashboardLayout) {
 	return overlayFrame(title, rows[offset:offset+fit], v.size, spacing, hint), dashboardLayout{banked: choices, bankedSel: selected}
 }
 
-func renderRedeemReset(v dashboardView) string {
+func renderRedeemReset(v dashboardView) (string, dashboardLayout) {
 	choice := v.redeem
 	account := "   " + styledAccountLabel(dashboardAccountLabel(choice.account), false, false)
 	title := strings.Map(func(r rune) rune {
@@ -1181,17 +1230,19 @@ func renderRedeemReset(v dashboardView) string {
 		return r
 	}, choice.reset.Title)
 	label := cmp.Or(strings.TrimSpace(title), "Banked reset")
-	width := 0
-	if v.size.cols > 0 {
-		width = max(1, v.size.cols-3)
-	}
-	rows := []string{account, "   " + bankedDetailRow(choice.reset, time.Now(), width), "   " + label}
+	rows := []string{account, "   " + bankedDetailRow(choice.reset, time.Now(), 0), "   " + label}
 	fit, spacing := overlayFit(len(rows), v.size.rows)
-	hint := "esc back"
-	if v.size.rows == 0 || v.size.rows >= 5 {
+	if fit < len(rows) && v.size.rows > 0 {
+		fit, spacing = min(len(rows), max(0, v.size.rows-3)), false
+	}
+	canRedeem := fit == len(rows) && !slices.ContainsFunc(rows, func(row string) bool {
+		return v.size.cols > 0 && visibleCells(row) > v.size.cols
+	})
+	hint := "esc back · enlarge terminal to use reset"
+	if canRedeem {
 		hint = "y use this reset · esc back"
 	}
-	return overlayFrame(" "+bold("cx")+"  Use a Codex reset?", rows[:fit], v.size, spacing, hint)
+	return overlayFrame(" "+bold("cx")+"  Use a Codex reset?", rows[:fit], v.size, spacing, hint), dashboardLayout{canRedeem: canRedeem}
 }
 
 func redeemDashboardReset(p paths, v *dashboardView) dashboardLayout {
