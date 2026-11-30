@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const (
@@ -32,10 +33,14 @@ const (
 // dashboardLayout records where the last frame put things. headerRows is the
 // absolute terminal row of each account header, or -1 when the account is
 // scrolled out of view; fits reports whether the frame stayed inside the screen,
-// because absolute-row updates are only valid while nothing has scrolled.
+// because absolute-row updates are only valid while nothing has scrolled. A
+// cursor repaint uses the same widths and reset times as the rest of the frame.
 type dashboardLayout struct {
 	headerRows []int
 	fits       bool
+	cards      cardLayout
+	banked     []bankedChoice
+	bankedSel  int
 }
 
 type termSize struct{ rows, cols int }
@@ -76,6 +81,9 @@ type dashboardView struct {
 	tierSel        int
 	foldedGroups   map[subscription]bool
 	expandedModels map[string]bool
+	bankedSel      int
+	redeem         bankedChoice
+	resetNotice    string
 }
 
 func (v dashboardView) folded(s subscription) bool {
@@ -127,6 +135,7 @@ const (
 	overlayNone overlay = iota
 	overlayKeys
 	overlayBanked
+	overlayRedeemReset
 	overlaySubscription
 )
 
@@ -223,6 +232,11 @@ func runDashboard(p paths) error {
 				}
 				var next string
 				next, layout = applyKey(&v, ev.key, layout, updates != nil)
+				if next == "redeem reset" {
+					layout = redeemDashboardReset(p, &v)
+					keys.drain()
+					continue
+				}
 				if next == "default" {
 					if err := applyDefaultSubscription(p, &v); err != nil {
 						ticker.Stop()
@@ -413,6 +427,39 @@ func applyCachedUsageFallback(p paths, results []UsageResult) {
 // redrawing whatever the key changed. While a refresh is still streaming, the
 // keys that would act on half-fetched data are ignored rather than queued.
 func applyKey(v *dashboardView, key string, layout dashboardLayout, refreshing bool) (string, dashboardLayout) {
+	if v.overlay == overlayRedeemReset {
+		switch key {
+		case "y":
+			if !refreshing && (v.size.rows == 0 || v.size.rows >= 5) {
+				v.overlay = overlayNone
+				return "redeem reset", layout
+			}
+		case "esc", "q", "b", "n", "ctrl-c", "ctrl-d":
+			v.overlay = overlayBanked
+			return "", drawDashboardFrame(*v)
+		}
+		return "", layout
+	}
+	if v.overlay == overlayBanked {
+		switch key {
+		case "enter":
+			if !refreshing && len(layout.banked) > 0 {
+				v.bankedSel = layout.bankedSel
+				v.redeem = layout.banked[v.bankedSel]
+				v.overlay = overlayRedeemReset
+				return "", drawDashboardFrame(*v)
+			}
+		case "esc", "q", "b", "ctrl-c", "ctrl-d":
+			v.overlay = overlayNone
+			return "", drawDashboardFrame(*v)
+		default:
+			if next := moveSelection(layout.bankedSel, len(layout.banked), key); next != layout.bankedSel {
+				v.bankedSel = next
+				return "", drawDashboardFrame(*v)
+			}
+		}
+		return "", layout
+	}
 	if v.overlay == overlaySubscription {
 		switch key {
 		case "enter":
@@ -498,6 +545,7 @@ func applyKey(v *dashboardView, key string, layout dashboardLayout, refreshing b
 			return "", layout
 		}
 		v.overlay = overlayBanked
+		v.bankedSel = -1
 		return "", drawDashboardFrame(*v)
 	case "?":
 		v.overlay = overlayKeys
@@ -578,48 +626,46 @@ func renderDashboardFrame(v dashboardView) (string, dashboardLayout) {
 	case overlayKeys:
 		return renderHelpScreen(v.size, bankedUIActive(v.results), v.hasSubscriptionGroups(), slices.ContainsFunc(v.results, hasModelDetails)), dashboardLayout{}
 	case overlayBanked:
-		return renderBankedScreen(v), dashboardLayout{}
+		return renderBankedScreen(v)
+	case overlayRedeemReset:
+		return renderRedeemReset(v), dashboardLayout{}
 	case overlaySubscription:
 		return renderSubscriptionMenu(v), dashboardLayout{}
 	}
-
 	visible := v.visibleAccounts()
-	columns := v.quotaColumns()
+	cards := newCardLayout(v.size.cols, v.results, time.Now())
+	for _, index := range visible {
+		r := v.results[index]
+		if r.Err != "" || v.folded(v.accounts[index].subscription()) {
+			continue
+		}
+		account, details := dashboardQuotaGroups(r, v.expandedModels[r.Account.ID])
+		cards.includeResets(account)
+		for _, group := range details {
+			cards.includeResets(group)
+		}
+	}
 	grouped := v.hasSubscriptionGroups()
 	blocks := make([][]string, len(visible))
 	headings := make([]int, len(visible))
 	total := 0
-	quotaHeadingAt := -1
+
 	for i, index := range visible {
 		a := v.accounts[index]
 		var prefix []string
-		if v.groupStart(index) {
-			if i > 0 {
-				prefix = append(prefix, "")
-			}
-			if !v.folded(a.subscription()) {
-				label := ""
-				if grouped {
-					label = v.subscriptionHeading(a.subscription(), "▾")
-				}
-				if quotaHeadingAt < 0 {
-					quotaHeadingAt = i
-					prefix = append(prefix, columns.heading(v.quotaIndent(), label)...)
-				} else {
-					prefix = append(prefix, label)
-				}
-				if grouped {
-					prefix = append(prefix, "")
-				}
-			}
+		if i > 0 {
+			prefix = append(prefix, "")
+		}
+		if grouped && v.groupStart(index) && !v.folded(a.subscription()) {
+			prefix = append(prefix, v.subscriptionHeading(a.subscription(), "▾"), "")
 		}
 		headings[i] = len(prefix)
-		blocks[i] = append(prefix, dashboardBlock(v, index, columns)...)
+		blocks[i] = append(prefix, dashboardBlock(v, index, cards)...)
 		total += len(blocks[i])
 	}
 
 	head := []string{dashboardTitle(v), ""}
-	// Keep the status row even when it is empty so refreshes do not move the table.
+	// Keep the status row even when it is empty so refreshes do not move the cards.
 	foot := []string{
 		"",
 		dim(dashboardKeys(v.results, v.size.cols, v.showDefaultHint(v.sel))),
@@ -628,7 +674,7 @@ func renderDashboardFrame(v dashboardView) (string, dashboardLayout) {
 
 	start, end := 0, len(blocks)
 	scroll := false
-	var repeated []string
+	var groupHeading string
 	if v.size.rows > 0 {
 		// One row of headroom: the frame's last newline would otherwise push
 		// the screen up by one and invalidate every absolute row below.
@@ -638,28 +684,23 @@ func renderDashboardFrame(v dashboardView) (string, dashboardLayout) {
 		}
 		selected := slices.Index(visible, v.sel)
 		start, end = blockWindow(blocks, selected, avail)
-		if quotaHeadingAt >= 0 && start > quotaHeadingAt && !v.groupStart(visible[start]) {
-			// Mid-group, the shared headings may need a line of their own.
-			headerRows := 1
-			if grouped {
-				headerRows = 3
+		if grouped && start > 0 && !v.groupStart(visible[start]) {
+			used := 0 // the first block's spacer is replaced by the heading
+			for _, block := range blocks[start:end] {
+				used += len(block)
 			}
-			start, end = blockWindow(blocks, selected, avail-headerRows)
-		}
-		if quotaHeadingAt >= 0 && start > quotaHeadingAt {
-			if !v.groupStart(visible[start]) && grouped {
-				label := v.subscriptionHeading(v.accounts[visible[start]].subscription(), "▾")
-				repeated = append(columns.heading(v.quotaIndent(), label), "")
-			} else if slices.ContainsFunc(visible[start:end], func(index int) bool {
-				return !v.folded(v.accounts[index].subscription())
-			}) {
-				repeated = columns.heading(v.quotaIndent(), "")
+			room := v.size.rows - len(head) - len(foot) - 2 // headroom and the up hint
+			if end < len(blocks) {
+				room--
+			}
+			if used <= room {
+				groupHeading = v.subscriptionHeading(v.accounts[visible[start]].subscription(), "▾")
 			}
 		}
 	}
 
 	var b strings.Builder
-	layout := dashboardLayout{headerRows: make([]int, len(v.results))}
+	layout := dashboardLayout{headerRows: make([]int, len(v.results)), cards: cards}
 	for i := range layout.headerRows {
 		layout.headerRows[i] = -1
 	}
@@ -675,14 +716,32 @@ func renderDashboardFrame(v dashboardView) (string, dashboardLayout) {
 	if scroll && start > 0 {
 		write(scrollHint("↑", start))
 	}
-	for _, line := range repeated {
-		write(line)
+	if groupHeading != "" {
+		write(groupHeading)
 	}
+	cardsClipped := false
 	for i := start; i < end; i++ {
 		lines, headingRows := blocks[i], headings[i]
-		if i == start && i > 0 && v.groupStart(visible[i]) {
+		if i == start && start > 0 {
 			lines = lines[1:]
 			headingRows--
+		}
+		if v.size.rows > 0 {
+			room := v.size.rows - len(foot) - row
+			if scroll && end < len(blocks) {
+				room--
+			}
+			if room < len(lines) {
+				cardsClipped = true
+				if room <= headingRows {
+					lines = lines[headingRows:]
+					headingRows = 0
+				}
+				lines = lines[:min(len(lines), max(0, room))]
+			}
+		}
+		if len(lines) == 0 {
+			continue
 		}
 		layout.headerRows[visible[i]] = row + headingRows
 		for _, line := range lines {
@@ -695,7 +754,7 @@ func renderDashboardFrame(v dashboardView) (string, dashboardLayout) {
 	for _, line := range foot {
 		write(line)
 	}
-	layout.fits = v.size.rows <= 0 || row-1 < v.size.rows
+	layout.fits = !cardsClipped && (v.size.rows <= 0 || row-1 < v.size.rows)
 	return b.String(), layout
 }
 
@@ -755,10 +814,10 @@ func dashboardTitle(v dashboardView) string {
 	return line
 }
 
-func dashboardBlock(v dashboardView, i int, columns quotaColumns) []string {
+func dashboardBlock(v dashboardView, i int, cards cardLayout) []string {
 	a := v.accounts[i]
 	if !v.folded(a.subscription()) {
-		return accountBlock(v, i, columns)
+		return accountBlock(v, i, cards)
 	}
 	activeID := v.state.activeAccountID(a.provider())
 	active := ""
@@ -786,15 +845,16 @@ func subscriptionLabel(s subscription) string {
 }
 
 func (v dashboardView) subscriptionHeading(s subscription, marker string) string {
-	name := " " + bold(s.provider().label()) + " "
+	provider := s.provider().label()
+	name := " " + bold(provider) + " "
 	if v.sel >= 0 && v.sel < len(v.accounts) && v.accounts[v.sel].subscription() == s {
 		if useColor {
-			name = ansi("7", name) + " "
+			name = ansi("7", name)
 		} else {
-			name = " [" + s.provider().label() + "] "
+			name = "[" + provider + "]"
 		}
 	}
-	line := " " + marker + " " + name + dim(s.tierLabel())
+	line := " " + marker + " " + name + " " + dim(s.tierLabel())
 	if slices.ContainsFunc(v.accounts, func(a Account) bool {
 		return a.ID == v.state.defaultAccountID() && a.subscription() == s
 	}) {
@@ -803,59 +863,32 @@ func (v dashboardView) subscriptionHeading(s subscription, marker string) string
 	return line
 }
 
-func (v dashboardView) quotaIndent() int {
-	if v.hasSubscriptionGroups() {
-		return 6
-	}
-	return 4
-}
-
-func (v dashboardView) quotaColumns() quotaColumns {
-	width := 0
-	for _, a := range v.accounts {
-		width = max(width, visibleCells(dashboardAccountLabel(a)))
-	}
-	for _, r := range v.results {
-		for _, group := range r.QuotaGroups {
-			width = max(width, visibleCells(group.Name))
-		}
-	}
-	cols := v.size.cols
-	if cols > 0 {
-		cols = max(1, cols-v.quotaIndent())
-	}
-	now := time.Now()
-	bankedDates := slices.ContainsFunc(v.results, func(r UsageResult) bool {
-		return r.BankedLoaded && r.BankedErr == "" && !nextBankedExpiry(r.BankedResets, now).IsZero()
-	})
-	return newQuotaColumns(cols, width, bankedDates)
-}
-
-// accountBlock renders one account as the lines it occupies, so the frame can be
-// windowed by account instead of being cut at an arbitrary row.
-func accountBlock(v dashboardView, i int, columns quotaColumns) []string {
+// accountBlock renders one card, including the selection gutter on each row.
+func accountBlock(v dashboardView, i int, cards cardLayout) []string {
 	selected := i == v.sel
 	r := v.results[i]
 	active := r.Account.ID == v.state.activeAccountID(r.Account.provider())
-	padding := strings.Repeat(" ", v.quotaIndent()-4)
-	quota, lines := columns.rows(r, v.dateLayout, v.expandedModels[r.Account.ID])
-	if !active {
-		quota = neutralLine(quota, !selected)
+	padding := ""
+	if v.hasSubscriptionGroups() {
+		padding = "  "
 	}
-	labelWidth := columns.labelWidth + 2 // account marker and the space before the label
-	header := fitCells(dashboardAccountHeader(v.state, r.Account, selected), labelWidth)
-	header += strings.Repeat(" ", labelWidth-visibleCells(header)) + quotaColumnGap + quota
-	lines = append([]string{padding + gutter(selected, 2) + header}, lines...)
-	for i, line := range lines[1:] {
-		if !active {
-			line = neutralLine(line, !selected)
+	quota, details := cards.rows(r, v.dateLayout, v.expandedModels[r.Account.ID], active, selected)
+	header := padding + gutter(selected, 2) + dashboardAccountHeader(v.state, r.Account, selected)
+	if cardResetDue(r, cards.now) {
+		mark := quotaColumnGap + yellow("◷")
+		if room := v.size.cols - visibleCells(mark); room > 0 {
+			header = fitCells(header, room)
 		}
-		lines[i+1] = padding + "    " + line
+		header += mark
 	}
-	return lines
+	fieldPrefix := padding + gutter(selected, cardFieldIndent-len(padding))
+	return cardBlock(header, fieldPrefix, r, quota, details)
 }
 
 func (v dashboardView) footerNote() string {
+	if v.resetNotice != "" {
+		return v.resetNotice
+	}
 	progress := dim(v.footer)
 	if v.sel < 0 || v.sel >= len(v.results) || v.folded(v.results[v.sel].Account.subscription()) {
 		return progress
@@ -974,7 +1007,7 @@ func renderHelpScreen(size termSize, banked, grouped, models bool) string {
 		)
 	}
 	if banked {
-		keys = append(keys, [2]string{"b", "show Codex banked reset dates"})
+		keys = append(keys, [2]string{"b", "show or use Codex banked resets"})
 	}
 	if models {
 		keys = append(keys, [2]string{"m", "show / hide extra models for the selected account"})
@@ -1062,78 +1095,134 @@ func overlayFrame(title string, rows []string, size termSize, spacing bool, hint
 func bankedUIActive(results []UsageResult) bool {
 	now := time.Now()
 	for _, r := range results {
-		if len(bankedAvailable(r.BankedResets, now)) > 0 {
+		if r.BankedLoaded && r.BankedErr == "" && len(bankedAvailable(r.BankedResets, now)) > 0 {
 			return true
 		}
 	}
 	return false
 }
 
-// renderBankedScreen lists the expiries behind each Codex account's banked count.
-func renderBankedScreen(v dashboardView) string {
-	// A row remembers whether it is a reset, so a listing that has to be cut can
-	// say how many resets went missing rather than how many lines did.
-	type row struct {
-		text  string
-		reset bool
-	}
+type bankedChoice struct {
+	account Account
+	reset   BankedReset
+	row     int
+}
 
+func renderBankedScreen(v dashboardView) (string, dashboardLayout) {
 	now := time.Now()
-	rows := make([]row, 0, len(v.results)*2)
-	labelWidth := v.quotaColumns().labelWidth
+	var rows []string
+	var choices []bankedChoice
+	preferred := 0
+	const indent = 5
+	width := 0
+	if v.size.cols > 0 {
+		width = max(1, v.size.cols-indent)
+	}
 	for i, r := range v.results {
 		if r.Account.provider() != providerCodex {
 			continue
 		}
-		label := fitCells(styledAccountLabel(dashboardAccountLabel(r.Account), i == v.sel, false), labelWidth)
-		head := "   " + label + strings.Repeat(" ", labelWidth-visibleCells(label)) + quotaColumnGap
+		label := styledAccountLabel(dashboardAccountLabel(r.Account), i == v.sel, false)
+		head := "   " + label + quotaColumnGap
 		switch {
 		case r.BankedErr != "":
-			rows = append(rows, row{text: head + yellow("unavailable") + " · " + dim(r.BankedErr)})
+			rows = append(rows, head+yellow("unavailable"))
 		case !r.BankedLoaded:
-			rows = append(rows, row{text: head + dim("not loaded")})
+			rows = append(rows, head+dim("not loaded"))
 		default:
 			resets := bankedAvailable(r.BankedResets, now)
 			if len(resets) == 0 {
-				rows = append(rows, row{text: head + dim("none")})
-				break
+				rows = append(rows, head+dim("none"))
+				continue
 			}
-			rows = append(rows, row{text: head + dim(bankedCount(resets))})
+			rows = append(rows, head+dim(bankedCount(resets)))
 			for _, reset := range resets {
-				rows = append(rows, row{text: "     " + bankedDetailRow(reset, now), reset: true})
+				if strings.TrimSpace(reset.ID) != "" {
+					if i == v.sel && (len(choices) == 0 || choices[len(choices)-1].account.ID != r.Account.ID) {
+						preferred = len(choices)
+					}
+					choices = append(choices, bankedChoice{r.Account, reset, len(rows)})
+				}
+				rows = append(rows, strings.Repeat(" ", indent)+bankedDetailRow(reset, now, width))
 			}
 		}
 	}
-
-	// An overflowing listing is cut with a note rather than losing its tail off
-	// the bottom of the terminal. The note is the last line the listing gives
-	// up: a screen cut down to nothing reads as accounts with no banked resets
-	// at all, which is the one thing this screen must not say.
 	fit, spacing := overlayFit(len(rows), v.size.rows)
-	if fit < len(rows) {
-		kept := max(fit-1, 0)
-		hidden := 0
-		for _, r := range rows[kept:] {
-			if r.reset {
-				hidden++
-			}
-		}
-		note := "   … see cx status for the rest"
-		if hidden > 0 {
-			note = fmt.Sprintf("   … %d more resets · see cx status", hidden)
-		}
-		rows = rows[:kept:kept]
-		// A budget of no rows has no room for the note about them either.
-		if fit > 0 {
-			rows = append(rows, row{text: dim(note)})
-		}
+	selected := v.bankedSel
+	if selected < 0 {
+		selected = preferred
 	}
+	selected = min(selected, len(choices)-1)
+	hint := "esc back"
+	offset := 0
+	if selected >= 0 && fit > 0 {
+		choice := choices[selected]
+		offset = min(max(0, choice.row-fit/2), len(rows)-fit)
+		rows[choice.row] = gutter(true, indent) + bankedDetailRow(choice.reset, now, width)
+		hint = "↑/↓ select · enter review · esc back"
+	} else {
+		choices = nil
+		selected = 0
+	}
+	title := " " + bold("cx") + "  banked resets"
+	if fit < len(rows) && len(choices) > 0 {
+		title += dim(fmt.Sprintf(" · %d/%d · ", selected+1, len(choices))) + styledAccountLabel(dashboardAccountLabel(choices[selected].account), false, false)
+	}
+	return overlayFrame(title, rows[offset:offset+fit], v.size, spacing, hint), dashboardLayout{banked: choices, bankedSel: selected}
+}
 
-	texts := make([]string, len(rows))
-	for i, r := range rows {
-		texts[i] = r.text
+func renderRedeemReset(v dashboardView) string {
+	choice := v.redeem
+	account := "   " + styledAccountLabel(dashboardAccountLabel(choice.account), false, false)
+	title := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, choice.reset.Title)
+	label := cmp.Or(strings.TrimSpace(title), "Banked reset")
+	width := 0
+	if v.size.cols > 0 {
+		width = max(1, v.size.cols-3)
 	}
-	return overlayFrame(" "+bold("cx")+"  banked resets", texts, v.size, spacing, "press any key to go back")
+	rows := []string{account, "   " + bankedDetailRow(choice.reset, time.Now(), width), "   " + label}
+	fit, spacing := overlayFit(len(rows), v.size.rows)
+	hint := "esc back"
+	if v.size.rows == 0 || v.size.rows >= 5 {
+		hint = "y use this reset · esc back"
+	}
+	return overlayFrame(" "+bold("cx")+"  Use a Codex reset?", rows[:fit], v.size, spacing, hint)
+}
+
+func redeemDashboardReset(p paths, v *dashboardView) dashboardLayout {
+	choice := v.redeem
+	v.redeem = bankedChoice{}
+	v.resetNotice = cyan("Using banked reset…")
+	drawDashboardFrame(*v)
+	message, err := redeemCodexReset(p, choice.account, choice.reset)
+	// Read the actual balance after every outcome, including a lost response.
+	results := fetchAllUsage(p, []Account{choice.account})
+	r := results[0]
+	if r.Err == "" {
+		annotateWindowState(p, &r)
+		annotateFiveHourWindowState(p, &r)
+		saveFreshCache(p, []UsageResult{r})
+	} else {
+		applyCachedUsageFallback(p, results)
+		r = results[0]
+	}
+	i := accountIndex(v.accounts, choice.account.ID)
+	v.results[i], v.accounts[i] = r, r.Account
+	v.refreshedAt = time.Now()
+	v.resetNotice = message
+	if err != nil {
+		// Keep process output out of the terminal notice.
+		v.resetNotice = yellow("Could not confirm reset use")
+	}
+	if r.Err != "" || r.BankedErr != "" {
+		v.resetNotice += dim(" · press r to refresh")
+	}
+	return drawDashboardFrame(*v)
 }
 
 // gutter reserves the same leading cells whether or not a row has a cursor.
@@ -1209,12 +1298,11 @@ func selectionUpdateString(v dashboardView, oldSel, newSel int, layout dashboard
 	if note != v.footerNote() {
 		return ""
 	}
-	columns := v.quotaColumns()
 	var b strings.Builder
 	b.WriteString(syncOutputBegin)
 	for _, idx := range []int{oldSel, newSel} {
 		row := rows[idx]
-		for _, line := range dashboardBlock(v, idx, columns) {
+		for _, line := range dashboardBlock(v, idx, layout.cards) {
 			fmt.Fprintf(&b, "\x1b[%d;1H%s%s", row, eraseCurrentLine, fitCells(line, v.size.cols))
 			row++
 		}

@@ -1,7 +1,6 @@
 package cx
 
 import (
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,11 +33,19 @@ func TestLocalDateLayout(t *testing.T) {
 }
 
 func TestRelativeDuration(t *testing.T) {
-	if got := relativeDuration(6*24*time.Hour + 3*time.Hour + 14*time.Minute); got != "6d 3h" {
-		t.Fatalf("got %q", got)
-	}
-	if got := relativeDuration(2*time.Hour + 7*time.Minute); got != "2h 07m" {
-		t.Fatalf("got %q", got)
+	for _, sample := range []struct {
+		duration time.Duration
+		want     string
+	}{
+		{26*time.Hour + 3*time.Minute, "1d 2h 3m"},
+		{24*time.Hour + 3*time.Minute, "1d 3m"},
+		{2*time.Hour + 7*time.Minute, "2h 7m"},
+		{2 * time.Hour, "2h"},
+		{59 * time.Second, "<1m"},
+	} {
+		if got := relativeDuration(sample.duration); got != sample.want {
+			t.Errorf("relativeDuration(%v) = %q, want %q", sample.duration, got, sample.want)
+		}
 	}
 }
 
@@ -93,7 +100,7 @@ func TestRenderHelpers(t *testing.T) {
 	if filled, empty := barCells(50, 4); filled+empty != "██░░" {
 		t.Fatalf("barCells=%q%q", filled, empty)
 	}
-	if got := shortDuration(2*time.Hour + 3*time.Minute); got != "2h 03m" {
+	if got := shortDuration(2*time.Hour + 3*time.Minute); got != "2h 3m" {
 		t.Fatalf("short=%q", got)
 	}
 	if got := shortDuration(3 * time.Minute); got != "3m" {
@@ -109,9 +116,9 @@ func TestLocaleAndResetFormatting(t *testing.T) {
 		t.Fatalf("locale=%q", got)
 	}
 	now := time.Now().Truncate(time.Second)
-	future := now.Add(2*time.Hour + 5*time.Minute).Unix()
+	future := now.Add(26*time.Hour + 3*time.Minute).Unix()
 	got := resetText(future, now)
-	if !strings.Contains(got, " · in 2h 05m") {
+	if !strings.Contains(got, " · 1d 2h 3m") {
 		t.Fatalf("reset=%q", got)
 	}
 	if resetText(0, now) != "unknown" {
@@ -129,14 +136,14 @@ func TestUsageLinePrintStatusAndJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	u := WeeklyUsage{UsedPercent: 25, WindowMinutes: 10080, ResetsAt: now.Add(3 * time.Hour).Unix(), FetchedAt: now, Fresh: true, WindowStarted: true}
+	u := WeeklyUsage{UsedPercent: 25, WindowMinutes: 10080, ResetsAt: now.Add(26*time.Hour + 3*time.Minute + 30*time.Second).Unix(), FetchedAt: now, Fresh: true, WindowStarted: true}
 	accounts := []Account{{ID: "a", Name: "primary", Subscription: codexPlus, Email: "a@example.com"}, {ID: "b", Name: "backup"}}
 	results := []UsageResult{{Account: accounts[0], Usage: u}, {Account: accounts[1], Usage: WeeklyUsage{FetchedAt: now, WindowStarted: true}, Err: "offline"}}
 	out := captureStdout(t, func() { printStatus(p, results) })
 	if !strings.Contains(out, "\n  weekly  ") {
 		t.Fatalf("status usage line lost its indentation:\n%s", out)
 	}
-	for _, want := range []string{"cx status", "primary", "75.0% left", "resets", "stale", "offline"} {
+	for _, want := range []string{"cx status", "primary", "75.0% left", "resets", " · 1d 2h 3m", "stale", "offline"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("status missing %q:\n%s", want, out)
 		}
@@ -185,9 +192,7 @@ func TestExhaustedWindowStartStaysOneQuietLine(t *testing.T) {
 	if strings.Contains(frame, "usage limit reached") {
 		t.Fatalf("dashboard repeats the skip note:\n%s", frame)
 	}
-	if !slices.ContainsFunc(strings.Split(frame, "\n"), func(line string) bool {
-		return strings.Contains(plain(line), a.Email) && strings.Contains(line, "Starts after reset") && strings.Contains(line, "0%")
-	}) {
+	if !strings.Contains(frame, a.Email) || !strings.Contains(frame, "Starts after reset") || !strings.Contains(frame, "0%") {
 		t.Fatalf("dashboard should report the status in the quota cell:\n%s", frame)
 	}
 }

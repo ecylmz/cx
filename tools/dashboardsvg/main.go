@@ -39,18 +39,21 @@ const (
 	dim     = "#8b949e"
 	green   = "#3fb950"
 	blue    = "#58a6ff"
+	yellow  = "#e3b341"
 	surface = "#0d1117"
 )
 
 const fontStack = "'JetBrains Mono','JetBrainsMono Nerd Font','SF Mono',SFMono-Regular," +
 	"ui-monospace,Menlo,Consolas,'DejaVu Sans Mono','Liberation Mono',monospace"
 
-// Columns in the grouped dashboard at 120 cells wide.
 const (
-	labelCol    = 6
-	fiveHourCol = 29
-	weeklyCol   = 55
-	bankedCol   = 81
+	labelCol  = 6
+	fieldCol  = 8
+	meterCol  = 16
+	meterSize = 22
+	valueCol  = meterCol + meterSize + 2
+	resetCol  = valueCol + 8
+	dateCol   = resetCol + 3
 )
 
 type canvas struct {
@@ -145,41 +148,58 @@ func (c *canvas) marker(row, col int, live bool, outline string) {
 	c.reach(col + 1)
 }
 
-type account struct {
-	email, fiveHour, weekly, banked string
-	live, selected                  bool
+type field struct {
+	label, meter, value, date, remaining string
+	highlight                            bool
 }
 
-// draw returns the first row of the next account block.
+type account struct {
+	email                 string
+	active, selected, due bool
+	fields                []field
+}
+
+func quota(label string, percent int, date, remaining string, highlight bool) field {
+	filled := int(math.Round(float64(percent*meterSize) / 100))
+	meter := strings.Repeat("█", filled) + strings.Repeat("░", meterSize-filled)
+	return field{label, meter, fmt.Sprintf("%d%%", percent), date, remaining, highlight}
+}
+
+// draw returns the first row after the card.
 func (c *canvas) draw(row int, a account) int {
 	if a.selected {
-		c.rect(x(3), yTop(row)+2, cellW/2, cellH-4, blue)
+		c.rect(x(3), yTop(row), cellW/2, cellH*float64(1+len(a.fields)), blue)
 	} else {
-		c.marker(row, 4, a.live, dim)
+		c.marker(row, 4, a.active, dim)
 	}
 	local, domain, _ := strings.Cut(a.email, "@")
 	color := fg
-	if a.live {
+	if a.active {
 		color = green
 	} else if a.selected {
 		color = blue
 	}
 	c.text(row, labelCol, local, color, true)
 	c.text(row, labelCol+len(local), "@"+domain, dim, false)
-	color = fg
-	if !a.live {
-		color = dim
+	if a.due {
+		c.text(row, labelCol+len(a.email)+2, "◷", yellow, false)
 	}
-	c.text(row, fiveHourCol, a.fiveHour, color, false)
-	c.text(row, weeklyCol, a.weekly, color, false)
-	c.text(row, bankedCol, a.banked, dim, false)
+	for _, field := range a.fields {
+		row++
+		c.text(row, fieldCol, field.label, fg, false)
+		c.text(row, meterCol, field.meter, dim, false)
+		c.text(row, valueCol, field.value, fg, false)
+		if field.date != "" {
+			c.text(row, resetCol, "↻", dim, false)
+			c.text(row, dateCol, field.date+" ·", dim, false)
+			color := dim
+			if field.highlight {
+				color = yellow
+			}
+			c.text(row, dateCol+len([]rune(field.date))+3, field.remaining, color, false)
+		}
+	}
 	return row + 1
-}
-
-func (c *canvas) headers(row int) {
-	c.text(row, fiveHourCol, "5 hour", fg, true)
-	c.text(row, weeklyCol, "weekly", fg, true)
-	c.text(row, bankedCol, "banked", fg, true)
 }
 
 func main() {
@@ -192,11 +212,13 @@ func main() {
 
 	c.text(row, 1, "▾", fg, false)
 	c.text(row, 4, "Antigravity", fg, true)
-	c.text(row, 16, "Pro", dim, false)
-	c.headers(row)
+	c.text(row, 17, "Pro", dim, false)
 	row = c.draw(row+2, account{
-		email: "work@example.com", live: true,
-		fiveHour: "78%  ↻  23.11.2026 15:20", weekly: "92%  ↻  27.11.2026 10:00", banked: "—",
+		email: "work@example.com", active: true,
+		fields: []field{
+			quota("5 hour", 78, "23.11.2026 15:20", "1h", true),
+			quota("weekly", 92, "27.11.2026 10:00", "3d 19h 40m", false),
+		},
 	})
 	row++
 
@@ -205,15 +227,23 @@ func main() {
 	c.text(row, 4, "Codex", surface, true)
 	c.text(row, 11, "Plus · default", dim, false)
 	row = c.draw(row+2, account{
-		email: "you@example.com", live: true, selected: true,
-		fiveHour: "9%   ↻  23.11.2026 17:50", weekly: "88%  ↻  26.11.2026 13:39",
-		banked: "2 left   25.11.2026 17:50 · in 2d",
+		email: "you@example.com", active: true, selected: true, due: true,
+		fields: []field{
+			quota("5 hour", 9, "23.11.2026 17:50", "3h 30m", false),
+			quota("weekly", 88, "24.11.2026 13:39", "23h 19m", true),
+			{label: "banked", meter: "●────┼────┼─●──┼────┼─", value: "2 left", date: "24.11.2026 10:00", remaining: "19h 40m"},
+		},
 	})
+	row++
 	row = c.draw(row, account{
-		email:    "other@example.com",
-		fiveHour: "Starts after reset", weekly: "0%   ↻  27.11.2026 09:40", banked: "0 left",
+		email: "other@example.com",
+		fields: []field{
+			{label: "5 hour", value: "Starts after reset"},
+			quota("weekly", 0, "27.11.2026 09:40", "3d 19h 20m", false),
+			{label: "banked", meter: "─────┼────┼────┼────┼─", value: "0 left"},
+		},
 	})
-	c.text(row+1, 1, "↑/↓ select   ←/→ fold/unfold   enter open/activate   r refresh   s subscription   b banked   m models   ? keys   q quit", dim, false)
+	c.text(row+1, 1, "↑/↓ select   ←/→ fold/unfold   enter open/activate   r refresh   b banked   ? keys   q quit", dim, false)
 	rows := row + 2
 
 	// Rounded to whole pixels: the card is the one edge a reader sees against the
@@ -224,7 +254,7 @@ func main() {
 
 	fmt.Fprintf(os.Stdout, `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="%[1]s" height="%[2]s" viewBox="0 0 %[1]s %[2]s"
-     role="img" aria-label="cx dashboard with aligned quota columns for Antigravity and Codex"
+     role="img" aria-label="cx dashboard with account cards for Antigravity and Codex"
      font-family="%[3]s" font-size="%[4]spx" fill="%[5]s"
      style="font-variant-ligatures:none">
 <defs>

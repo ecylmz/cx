@@ -173,12 +173,12 @@ func TestFrameKeepsTheSelectedAccountOnScreen(t *testing.T) {
 			t.Fatalf("sel=%d: the shortcuts need a blank line above them:\n%s", sel, frame)
 		}
 		if got := strings.Count(frame, "5 hour"); got != 1 {
-			t.Fatalf("sel=%d: a scrolled subscription needs one column heading, got %d:\n%s", sel, got, frame)
+			t.Fatalf("sel=%d: the selected card needs one 5-hour field, got %d:\n%s", sel, got, frame)
 		}
 	}
 }
 
-func TestScrolledDashboardShowsSharedHeadingsForTheVisibleGroup(t *testing.T) {
+func TestScrolledCardsKeepSubscriptionContextWhenItFits(t *testing.T) {
 	v := layoutTestView(t, 8, 7, termSize{rows: 11, cols: 100})
 	for i := 4; i < len(v.accounts); i++ {
 		v.accounts[i].Subscription = agyPro
@@ -189,7 +189,7 @@ func TestScrolledDashboardShowsSharedHeadingsForTheVisibleGroup(t *testing.T) {
 		t.Fatalf("the viewport should scroll to the selected account:\n%s", frame)
 	}
 	if strings.Count(frame, "5 hour") != 1 || !strings.Contains(plain(frame), "Antigravity") {
-		t.Fatalf("the visible group should keep its label and the shared headings:\n%s", frame)
+		t.Fatalf("the visible card should keep its subscription and quota labels:\n%s", frame)
 	}
 }
 
@@ -213,7 +213,7 @@ func TestFrameFitsTheTerminalWidth(t *testing.T) {
 // The cheap two-row cursor update is only correct while the frame sits still.
 func TestSelectionUpdateRefusesRowsItCannotTrust(t *testing.T) {
 	v := layoutTestView(t, 3, 0, termSize{rows: 40, cols: 100})
-	fitting := dashboardLayout{headerRows: []int{3, 9, 15}, fits: true}
+	_, fitting := renderDashboardFrame(v)
 	if selectionUpdateString(v, 0, 1, fitting) == "" {
 		t.Fatal("a fitting frame should update in place")
 	}
@@ -275,7 +275,7 @@ func TestHelpScreenOpensAndAnyKeyCloses(t *testing.T) {
 	})
 }
 
-func TestBankedScreenOpensAndAnyKeyCloses(t *testing.T) {
+func TestBankedScreenListsAccountsAndCloses(t *testing.T) {
 	old := useColor
 	useColor = false
 	defer func() { useColor = old }()
@@ -297,7 +297,7 @@ func TestBankedScreenOpensAndAnyKeyCloses(t *testing.T) {
 		}
 	})
 	// Every account is listed, whether it has resets, none, or a failed read.
-	for _, want := range []string{"banked resets", "user0@example.com", "2 left", "user1@example.com", "none", "user2@example.com", "unavailable", "press any key"} {
+	for _, want := range []string{"banked resets", "user0@example.com", "2 left", "user1@example.com", "none", "user2@example.com", "unavailable", "enter review"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("banked screen missing %q:\n%s", want, out)
 		}
@@ -308,97 +308,276 @@ func TestBankedScreenOpensAndAnyKeyCloses(t *testing.T) {
 
 	captureStdout(t, func() {
 		if action, _ := applyKey(&v, "q", dashboardLayout{}, false); action != "" || v.overlay != overlayNone {
-			t.Fatalf("any key should close the banked screen: action=%q overlay=%v", action, v.overlay)
+			t.Fatalf("q should close the banked screen: action=%q overlay=%v", action, v.overlay)
 		}
 	})
 }
 
-func TestDashboardAlignsQuotaColumnsAcrossSubscriptions(t *testing.T) {
+func TestCardsShowDatesAndHighlightTheNextResetInEachWindow(t *testing.T) {
 	old := useColor
 	useColor = true
 	defer func() { useColor = old }()
 
-	v := layoutTestView(t, 3, 0, termSize{rows: 40, cols: 120})
-	agy := &v.accounts[2]
-	agy.Subscription = agyPro
-	v.results[2].Account = *agy
-	reset := time.Now().Add(time.Hour).Unix()
-	v.results[2].QuotaGroups = []quotaGroup{
-		{Name: "Claude and GPT models", Weekly: WeeklyUsage{UsedPercent: 37, WindowMinutes: 10080, ResetsAt: reset, WindowStarted: true}},
-		{Name: "Gemini Models", Weekly: WeeklyUsage{UsedPercent: 15, WindowMinutes: 10080, ResetsAt: reset, WindowStarted: true}},
+	v := layoutTestView(t, 5, 0, termSize{rows: 40, cols: 150})
+	v.dateLayout = "2006-01-02 15:04"
+	now := time.Now()
+	const day = 24 * time.Hour
+	for i, at := range []struct{ fiveHour, weekly time.Duration }{
+		{2*time.Hour + 30*time.Minute, 4 * day},
+		{40*time.Minute + 30*time.Second, 3 * day},
+		{40*time.Minute + 30*time.Second, 2*day + 4*time.Hour + 3*time.Minute + 30*time.Second},
+		{-time.Minute, -time.Minute},
+		{20 * time.Minute, time.Hour},
+	} {
+		v.results[i].FiveHour = &WeeklyUsage{WindowMinutes: 300, WindowStarted: true, ResetsAt: now.Add(at.fiveHour).Unix()}
+		v.results[i].Usage.ResetsAt = now.Add(at.weekly).Unix()
 	}
-	v.expandedModels = map[string]bool{agy.ID: true}
-	v.results[0].Primed = true
-	v.results[0].FiveHour = &WeeklyUsage{UsedPercent: 90.6, WindowMinutes: 300, ResetsAt: reset, WindowStarted: true}
-	v.results[1].FiveHour = &WeeklyUsage{WindowMinutes: 300, ResetsAt: reset, WindowStarted: true}
+	v.results[4].Err = "offline"
 	v.results[0].BankedLoaded = true
-	v.results[0].BankedResets = []BankedReset{{ID: "a", ExpiresAt: time.Now().Add(9 * 24 * time.Hour).Format(time.RFC3339)}}
+	v.results[0].BankedResets = []BankedReset{{ExpiresAt: now.Add(9 * day).Format(time.RFC3339)}}
 
 	frame, layout := renderDashboardFrame(v)
-	lines := strings.Split(plain(frame), "\n")
-	codexHeading, agyHeading := lines[layout.headerRows[0]-3], lines[layout.headerRows[2]-3]
-	if !strings.HasPrefix(lines[len(lines)-3], " ↑/↓ select   ←/→ fold/unfold   enter open/activate") {
-		t.Fatalf("the arrow shortcuts should start the footer:\n%s", frame)
-	}
-	if !strings.Contains(agyHeading, "Antigravity Pro") {
-		t.Fatalf("the second group should keep its subscription heading:\n%s", frame)
-	}
-	if !strings.Contains(frame, "\x1b[27m "+dim("Plus")) {
-		t.Fatalf("a plain space must separate the highlighted provider and tier:\n%s", frame)
-	}
-	for _, line := range lines {
-		if strings.Contains(line, "▾") && cellIndex(line, "▾") != cellIndex(lines[0], "cx") {
-			t.Fatalf("the subscription marker must align with cx:\n%s\n%s", lines[0], line)
+	rows := strings.Split(frame, "\n")
+	for i, wanted := range [][2]string{{}, {"40m"}, {"40m", "2d 4h 3m"}, {}, {}} {
+		for offset, want := range wanted {
+			row := rows[layout.headerRows[i]+offset]
+			if want == "" {
+				if strings.Contains(row, "\x1b[33m") {
+					t.Fatalf("account %d has an unexpected reset highlight: %q", i, row)
+				}
+			} else if !strings.Contains(row, yellow(want)) {
+				t.Fatalf("account %d missing highlighted %q: %q", i, want, row)
+			}
 		}
 	}
-	for _, label := range []string{"5 hour", "weekly", "banked"} {
-		if !strings.Contains(codexHeading, label) || strings.Contains(agyHeading, label) {
-			t.Fatalf("%s should appear only in the first heading:\n%s", label, frame)
-		}
-		if got := strings.Count(frame, bold(label)); got != 1 {
-			t.Fatalf("%s occurs %d times, want one heading for the table:\n%s", label, got, frame)
-		}
-	}
-	for i := range v.accounts {
-		if !strings.Contains(lines[layout.headerRows[i]-1], v.accounts[i].Email) {
-			t.Fatalf("account row missing email:\n%s", frame)
+	for offset, sample := range []struct {
+		at        int64
+		countdown string
+	}{{v.results[2].FiveHour.ResetsAt, "40m"}, {v.results[2].Usage.ResetsAt, "2d 4h 3m"}} {
+		date := time.Unix(sample.at, 0).Local().Format(v.dateLayout)
+		if !strings.Contains(plain(rows[layout.headerRows[2]+offset]), date+" · "+sample.countdown) {
+			t.Fatalf("the date and countdown must appear together:\n%s", frame)
 		}
 	}
-	if layout.headerRows[1]-layout.headerRows[0] != 1 || layout.headerRows[2]-layout.headerRows[1] != 4 || lines[layout.headerRows[1]] != "" {
-		t.Fatalf("expected one blank line between groups and consecutive rows within a group:\n%s", frame)
+	if update := selectionUpdateString(v, 0, 2, layout); !strings.Contains(update, yellow("2d 4h 3m")) {
+		t.Fatalf("repainting the selection lost the highlight: %q", update)
 	}
-	if lines[layout.headerRows[0]-2] != "" || lines[layout.headerRows[2]-2] != "" {
-		t.Fatalf("each open group heading should be followed by a blank line:\n%s", frame)
-	}
-	agyQuota, modelRow := lines[layout.headerRows[2]-1], lines[layout.headerRows[2]]
-	if got, want := cellIndex(modelRow, "Claude and GPT models"), cellIndex(agyQuota, agy.Email); got < 0 || got != want {
-		t.Fatalf("the email and model must align:\n%s\n%s", agyQuota, modelRow)
-	}
-	codexQuota := lines[layout.headerRows[0]-1]
-	if got, want := cellIndex(codexQuota, "1 left"), cellIndex(codexHeading, "banked"); got < 0 || got != want {
-		t.Fatalf("Codex banked count belongs in the banked column: %q", codexQuota)
-	}
-	for _, sample := range []struct{ row, value, heading string }{
-		{codexQuota, "9%", "5 hour"},
-		{lines[layout.headerRows[1]-1], "100%", "5 hour"},
-		{codexQuota, "90%", "weekly"},
-		{agyQuota, "85%", "weekly"},
-		{modelRow, "63%", "weekly"},
-	} {
-		col := cellIndex(codexHeading, sample.heading)
-		if got := cellIndex(sample.row, sample.value); got != col {
-			t.Fatalf("%s should start at column %d, got %d: %q", sample.value, col, got, sample.row)
-		}
-		cells := []rune(sample.row)
-		if marker := col + 5; marker >= len(cells) || !strings.HasPrefix(string(cells[marker:]), "↻  ") {
-			t.Fatalf("reset marker should start at column %d and leave space before the time: %q", marker, sample.row)
+	date := time.Unix(v.results[2].Usage.ResetsAt, 0).Local().Format("01-02 15:04")
+	for _, sample := range []struct {
+		cols int
+		want string
+	}{{48, date + " 2d 4h 3m"}, {34, "2d 4h 3m"}} {
+		v.size.cols = sample.cols
+		frame, layout = renderDashboardFrame(v)
+		row := plain(strings.Split(frame, "\n")[layout.headerRows[2]+1])
+		if !strings.Contains(row, sample.want) || visibleCells(row) > v.size.cols {
+			t.Fatalf("%d columns: the countdown must fit without losing units: %q", sample.cols, row)
 		}
 	}
-	v.size.cols = 70
+}
+
+func TestCardsSeparateAccountsAndFitShortTerminals(t *testing.T) {
+	v := layoutTestView(t, 2, 0, termSize{rows: 18, cols: 85})
+	frame, layout := renderDashboardFrame(v)
+	rows := strings.Split(plain(frame), "\n")
+	first, second := layout.headerRows[0], layout.headerRows[1]
+	if first < 1 || second != first+4 || rows[second-2] != "" {
+		t.Fatalf("cards should have one empty row between accounts:\n%s", frame)
+	}
+	v.size.rows = 8
+	v.sel = 1
+	short, shortLayout := renderDashboardFrame(v)
+	if strings.Count(short, "\n") >= v.size.rows || shortLayout.headerRows[v.sel] < 1 || !strings.Contains(short, "q quit") {
+		t.Fatalf("cards on a short screen must keep the cursor and footer:\n%s", short)
+	}
+	if !strings.Contains(plain(short), "↑ 1 more\n ▌  "+v.accounts[1].Email) {
+		t.Fatalf("the first visible card should start just after the scroll hint:\n%s", short)
+	}
+}
+
+func TestCardsAlignBankedResetsWithQuotaWindows(t *testing.T) {
+	old := useColor
+	useColor = true
+	defer func() { useColor = old }()
+
+	v := layoutTestView(t, 1, 0, termSize{rows: 20})
+	v.dateLayout = "2006-01-02 15:04"
+	now := time.Now()
+	v.results[0].FiveHour = &WeeklyUsage{
+		UsedPercent: 20, WindowMinutes: 300, WindowStarted: true, ResetsAt: now.Add(time.Hour).Unix(),
+	}
+	expiry := now.Add(26*time.Hour + 3*time.Minute + 30*time.Second)
+	v.results[0].BankedLoaded = true
+	v.results[0].BankedResets = []BankedReset{
+		{ExpiresAt: now.Add(14 * 24 * time.Hour).Format(time.RFC3339)},
+		{ExpiresAt: expiry.Format(time.RFC3339)},
+		{ExpiresAt: now.Add(-time.Hour).Format(time.RFC3339)},
+	}
+
+	for _, sample := range []struct {
+		cols      int
+		layout    string
+		separator string
+	}{{120, v.dateLayout, " · "}, {48, "01-02 15:04", " "}} {
+		v.size.cols = sample.cols
+		frame, layout := renderDashboardFrame(v)
+		rows := strings.Split(plain(frame), "\n")
+		at := layout.headerRows[0]
+		fiveHour, weekly, banked := rows[at], rows[at+1], rows[at+2]
+		col := cellIndex(banked, "2 left")
+		if col < 0 || cellIndex(fiveHour, "80%") != col || cellIndex(weekly, "90%") != col {
+			t.Fatalf("%d columns: banked count must align with the percentages:\n%s", sample.cols, frame)
+		}
+		mark := cellIndex(banked, "↻")
+		if mark < 0 || cellIndex(fiveHour, "↻") != mark || cellIndex(weekly, "↻") != mark {
+			t.Fatalf("%d columns: reset markers must align:\n%s", sample.cols, frame)
+		}
+		want := "↻  " + expiry.Local().Format(sample.layout) + sample.separator + "1d 2h 3m"
+		if !strings.Contains(banked, want) || visibleCells(banked) > sample.cols {
+			t.Fatalf("%d columns: banked row must show %q: %q", sample.cols, want, banked)
+		}
+		if sample.cols == 120 {
+			if strings.Count(banked, bankedPip) != 2 || !strings.Contains(banked, bankedTick) ||
+				cellIndex(banked, bankedPip) != cellIndex(fiveHour, "█") {
+				t.Fatalf("the banked axis must occupy the meter column and show both live expiries:\n%s", frame)
+			}
+			if !strings.Contains(strings.Split(frame, "\n")[at+2], yellow(bankedPip)) {
+				t.Fatalf("the banked axis must retain the near-expiry color:\n%s", frame)
+			}
+		}
+	}
+}
+
+func TestCardsSubscriptionHeadingsStayPutOnTab(t *testing.T) {
+	old := useColor
+	defer func() { useColor = old }()
+
+	v := layoutTestView(t, 2, 0, termSize{rows: 25, cols: 90})
+	v.accounts[0].Subscription = agyPro
+	v.results[0].Account = v.accounts[0]
+	brackets := strings.NewReplacer("[", " ", "]", " ")
+	headings := func(frame string) []string {
+		var rows []string
+		for _, row := range strings.Split(plain(frame), "\n") {
+			if strings.HasPrefix(row, " ▾ ") {
+				rows = append(rows, brackets.Replace(row))
+			}
+		}
+		return rows
+	}
+	for _, color := range []bool{true, false} {
+		useColor = color
+		v.sel = 0
+		before, layout := renderDashboardFrame(v)
+		after := captureStdout(t, func() {
+			applyKey(&v, "tab", layout, false)
+		})
+		if v.sel != 1 {
+			t.Fatal("Tab did not focus the second subscription")
+		}
+		from, to := headings(before), headings(after)
+		if len(from) != 2 || len(to) != 2 || from[0] != to[0] || from[1] != to[1] {
+			t.Fatalf("color=%v: subscription headings moved from %q to %q", color, from, to)
+		}
+	}
+}
+
+func TestCardsCursorSpansTheSelectedAccountBlock(t *testing.T) {
+	old := useColor
+	useColor = true
+	defer func() { useColor = old }()
+
+	v := layoutTestView(t, 2, 0, termSize{rows: 26, cols: 100})
+	v.results[0].BankedLoaded = true
+	v.accounts[1].Subscription = agyPro
+	v.results[1].Account = v.accounts[1]
+	v.results[1].QuotaGroups = []quotaGroup{
+		{Name: "Gemini Models", Weekly: v.results[1].Usage},
+		{Name: "Claude and GPT models", Weekly: v.results[1].Usage},
+	}
+	v.expandedModels = map[string]bool{v.accounts[1].ID: true}
+	fields := [][]string{
+		{"5 hour", "weekly", "banked"},
+		{"5 hour", "weekly", "Claude and GPT models", "5 hour", "weekly"},
+	}
+
+	for selected := range v.accounts {
+		v.sel = selected
+		frame, layout := renderDashboardFrame(v)
+		rows := strings.Split(frame, "\n")
+		for account, labels := range fields {
+			start := layout.headerRows[account] - 1
+			if start < 0 || start+len(labels) >= len(rows) {
+				t.Fatalf("account %d is missing from the frame:\n%s", account, frame)
+			}
+			want := -1
+			if account == selected {
+				want = 3 // the same column as the account's selection gutter
+			}
+			for _, line := range rows[start : start+len(labels)+1] {
+				if got := cellIndex(line, cyan("▌")); got != want {
+					t.Fatalf("sel=%d, account=%d: cursor column %d, want %d: %q", selected, account, got, want, line)
+				}
+			}
+			for offset, label := range labels {
+				if line := rows[start+offset+1]; cellIndex(line, label) != 8 {
+					t.Fatalf("sel=%d: card field %q moved: %q", selected, label, line)
+				}
+			}
+		}
+	}
+}
+
+func TestCardsMarkAccountsWithAResetDueWithin24Hours(t *testing.T) {
+	old := useColor
+	useColor = true
+	defer func() { useColor = old }()
+
+	v := layoutTestView(t, 7, 1, termSize{rows: 55, cols: 120})
+	now := time.Now()
+	bankedAt := func(after time.Duration) BankedReset {
+		return BankedReset{ExpiresAt: now.Add(after).Format(time.RFC3339)}
+	}
+	for i := range v.results {
+		v.results[i].Usage.ResetsAt = now.Add(25 * time.Hour).Unix()
+		v.results[i].FiveHour = &WeeklyUsage{WindowMinutes: 300, WindowStarted: true, ResetsAt: now.Add(time.Hour).Unix()}
+	}
+	v.results[0].Usage.ResetsAt = now.Add(23 * time.Hour).Unix()
+	v.results[1].BankedLoaded = true
+	v.results[1].BankedResets = []BankedReset{bankedAt(2 * time.Hour)}
+	v.results[2].Usage.ResetsAt = now.Add(3 * time.Hour).Unix()
+	v.results[2].BankedLoaded = true
+	v.results[2].BankedResets = []BankedReset{bankedAt(7 * time.Hour)}
+	v.results[3].BankedLoaded = true
+	v.results[3].BankedResets = []BankedReset{bankedAt(25 * time.Hour)}
+	v.results[4].Usage.ResetsAt = now.Add(-time.Hour).Unix()
+	v.results[4].BankedLoaded = true
+	v.results[4].BankedResets = []BankedReset{bankedAt(-time.Hour), {}}
+	v.results[5].Usage.ResetsAt = now.Add(3 * time.Hour).Unix()
+	v.results[5].Err = "offline"
+	v.results[5].BankedLoaded = true
+	v.results[5].BankedErr = "offline"
+	v.results[5].BankedResets = []BankedReset{bankedAt(2 * time.Hour)}
+	v.accounts[6].Subscription = agyPro
+	v.results[6].Account = v.accounts[6]
+	v.results[6].QuotaGroups = []quotaGroup{{Name: "Gemini Models", Weekly: v.results[0].Usage}}
+
+	frame, layout := renderDashboardFrame(v)
+	rows := strings.Split(frame, "\n")
+	for i, want := range []int{1, 1, 1, 0, 0, 0, 1} {
+		row := rows[layout.headerRows[i]-1]
+		if got := strings.Count(row, yellow("◷")); got != want {
+			t.Fatalf("account %d: got %d reset marks, want %d: %q", i, got, want, row)
+		}
+	}
+
+	v.size.cols = 42
+	v.accounts[1].Email = strings.Repeat("abcd", 20) + "@example.com"
+	v.results[1].Account = v.accounts[1]
 	frame, layout = renderDashboardFrame(v)
-	codexQuota = strings.Split(plain(frame), "\n")[layout.headerRows[0]-1]
-	if !strings.Contains(codexQuota, "1 left") {
-		t.Fatalf("a narrow banked column should show the count: %q", codexQuota)
+	row := strings.Split(frame, "\n")[layout.headerRows[1]-1]
+	if !strings.HasSuffix(plain(row), "…  ◷") || visibleCells(row) > v.size.cols {
+		t.Fatalf("a long account label displaced the marker: %q", row)
 	}
 }
 
@@ -443,40 +622,46 @@ func TestBankedKeyIsInertWithoutAnyBankedResets(t *testing.T) {
 	}
 }
 
-func TestBankedScreenCutsToFitAndCountsTheResetsItHid(t *testing.T) {
-	old := useColor
-	useColor = false
-	defer func() { useColor = old }()
-
+func TestBankedResetReviewUsesTheSelectedCreditOnlyAfterConfirmation(t *testing.T) {
+	v := layoutTestView(t, 3, 1, termSize{rows: 10, cols: 100})
 	now := time.Now()
-	v := layoutTestView(t, 4, 0, termSize{rows: 11, cols: 100})
 	for i := range v.results {
 		v.results[i].BankedLoaded = true
 		v.results[i].BankedResets = []BankedReset{
-			{ID: "x", ExpiresAt: now.Add(5 * 24 * time.Hour).Format(time.RFC3339)},
-			{ID: "y", ExpiresAt: now.Add(20 * 24 * time.Hour).Format(time.RFC3339)},
+			{ID: fmt.Sprintf("first-%d", i), ExpiresAt: now.Add(time.Hour).Format(time.RFC3339), Title: "First reset"},
+			{ID: fmt.Sprintf("second-%d", i), ExpiresAt: now.Add(2 * time.Hour).Format(time.RFC3339), Title: "Second reset"},
 		}
 	}
-	// 4 accounts × (1 header + 2 resets) = 12 rows into 11 - 5 = 6.
-	screen := renderBankedScreen(v)
-	if got := strings.Count(screen, "\n"); got > v.size.rows-1 {
-		t.Fatalf("screen is %d rows and overflows a %d-row terminal:\n%s", got, v.size.rows, screen)
+	var layout dashboardLayout
+	press := func(key string, refreshing bool) (action, out string) {
+		t.Helper()
+		out = captureStdout(t, func() { action, layout = applyKey(&v, key, layout, refreshing) })
+		return action, plain(out)
 	}
-	// Five rows are kept — account0's header and both its resets, then account1's
-	// header and its first reset — which leaves five resets unlisted.
-	if !strings.Contains(screen, "5 more resets") {
-		t.Fatalf("the note should count hidden resets, not lines:\n%s", screen)
+	if action, view := press("b", false); action != "" || !strings.Contains(view, "3/6") {
+		t.Fatalf("open at the selected account: %q, %q", action, view)
 	}
-
-	// A terminal with no room at all still must not write past its last row —
-	// and still has to say the listing was cut, or it reads as no banked resets.
-	v.size = termSize{rows: 4, cols: 100}
-	screen = renderBankedScreen(v)
-	if got := strings.Count(screen, "\n"); got > v.size.rows-1 {
-		t.Fatalf("screen is %d rows on a %d-row terminal:\n%s", got, v.size.rows, screen)
+	if action, _ := press("y", false); action != "" {
+		t.Fatalf("using a reset requires review, got %q", action)
 	}
-	if !strings.Contains(screen, "8 more resets") {
-		t.Fatalf("a screen with no room for the listing still owes the count:\n%s", screen)
+	if action, view := press("G", false); action != "" || !strings.Contains(view, "6/6") {
+		t.Fatalf("scroll to the last reset: %q, %q", action, view)
+	}
+	if action, _ := press("enter", true); action != "" || v.overlay != overlayBanked {
+		t.Fatal("the banked screen must wait for the current refresh")
+	}
+	if action, review := press("enter", false); action != "" || !strings.Contains(review, v.accounts[2].Email) || !strings.Contains(review, "Second reset") || !strings.Contains(review, "y use this reset") {
+		t.Fatalf("review must identify the account and credit: %q, %q", action, review)
+	}
+	if action, _ := press("esc", false); action != "" || v.overlay != overlayBanked {
+		t.Fatal("escape must return to the banked list")
+	}
+	press("enter", false)
+	if action, _ := press("enter", false); action != "" {
+		t.Fatalf("Enter must only open the review, got %q", action)
+	}
+	if action, _ := press("y", false); action != "redeem reset" || v.redeem.account.ID != v.accounts[2].ID || v.redeem.reset.ID != "second-2" {
+		t.Fatalf("use the reviewed reset exactly: %q, %+v", action, v.redeem)
 	}
 }
 
@@ -552,9 +737,10 @@ func TestOverlaysKeepTheirHeadroomOnAShortTerminal(t *testing.T) {
 	}
 	for _, rows := range []int{3, 4, 5, 6, 8, 13, 40} {
 		v.size = termSize{rows: rows, cols: 100}
+		banked, _ := renderBankedScreen(v)
 		for name, screen := range map[string]string{
 			"keys":   renderHelpScreen(v.size, true, false, false),
-			"banked": renderBankedScreen(v),
+			"banked": banked,
 		} {
 			if got := strings.Count(screen, "\n"); got > rows-1 {
 				t.Fatalf("%s screen is %d rows on a %d-row terminal:\n%s", name, got, rows, screen)
@@ -676,11 +862,11 @@ func TestDashboardAlignsSelectedAndUnselectedQuotaRows(t *testing.T) {
 		v.size.cols = cols
 		frame, layout := renderDashboardFrame(v)
 		rows := strings.Split(frame, "\n")
-		heading := rows[layout.headerRows[0]-2]
+		valueColumn := cellIndex(rows[layout.headerRows[0]+1], "90%")
 		for _, row := range layout.headerRows {
-			line := rows[row-1]
-			if got, want := cellIndex(line, "90%"), cellIndex(heading, "weekly"); got < 0 || got != want {
-				t.Fatalf("%d cells: weekly quota column %d, want %d:\n%s", cols, got, want, frame)
+			line := rows[row+1]
+			if got := cellIndex(line, "90%"); got < 0 || got != valueColumn || cellIndex(line, "weekly") != 8 {
+				t.Fatalf("%d cells: quota fields should align:\n%s", cols, frame)
 			}
 		}
 		if !strings.HasPrefix(rows[layout.headerRows[v.sel]-1], " ▌") {
@@ -689,7 +875,7 @@ func TestDashboardAlignsSelectedAndUnselectedQuotaRows(t *testing.T) {
 	}
 }
 
-func TestDashboardAlignsAccountNamesWhenEmailIsMissing(t *testing.T) {
+func TestCardsUseAccountNamesWhenEmailIsMissing(t *testing.T) {
 	v := layoutTestView(t, 2, 0, termSize{rows: 40, cols: 100})
 	v.accounts[0].Email = ""
 	v.accounts[1].Email = ""
@@ -699,16 +885,15 @@ func TestDashboardAlignsAccountNamesWhenEmailIsMissing(t *testing.T) {
 	}
 	frame, layout := renderDashboardFrame(v)
 	rows := strings.Split(plain(frame), "\n")
-	col := cellIndex(rows[layout.headerRows[0]-2], "weekly")
 	for i, a := range v.accounts {
 		line := rows[layout.headerRows[i]-1]
-		if !strings.Contains(line, a.Name) || col < 0 || cellIndex(line, "90%") != col {
-			t.Fatalf("account name and quota must fit in their columns:\n%s", frame)
+		if !strings.Contains(line, a.Name) {
+			t.Fatalf("card header missing the account name:\n%s", frame)
 		}
 	}
 }
 
-func TestDashboardCursorMarksOnlyTheSelectedAccountRow(t *testing.T) {
+func TestDashboardShowsTheOtherActiveAccountWithADot(t *testing.T) {
 	old := useColor
 	useColor = false
 	defer func() { useColor = old }()
@@ -726,8 +911,8 @@ func TestDashboardCursorMarksOnlyTheSelectedAccountRow(t *testing.T) {
 		v.sel = i
 		frame, layout := renderDashboardFrame(v)
 		rows := strings.Split(frame, "\n")
-		if got := rows[layout.headerRows[i]-1]; strings.Count(frame, "▌") != 1 || !strings.Contains(got, "▌  "+a.Email) {
-			t.Fatalf("only the selected account row should carry the cursor:\n%s", frame)
+		if got := rows[layout.headerRows[i]-1]; !strings.Contains(got, "▌  "+a.Email) {
+			t.Fatalf("the selected account header should carry the cursor:\n%s", frame)
 		}
 		if got := rows[layout.headerRows[1-i]-1]; !strings.Contains(got, "● "+v.accounts[1-i].Email) {
 			t.Fatalf("the other active account should carry a green dot:\n%s", frame)

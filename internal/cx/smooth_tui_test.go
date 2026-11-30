@@ -45,7 +45,7 @@ func TestSelectionUpdateOnlyTouchesTheTwoAffectedBlocks(t *testing.T) {
 			t.Fatalf("selection update missing %q: %q", want, update)
 		}
 	}
-	if strings.Count(update, "▌") != 1 || !strings.Contains(update, "▌  backup@example.com") {
+	if strings.Count(update, "▌") != 3 || !strings.Contains(update, "▌  backup@example.com") {
 		t.Fatalf("selection update should draw the cursor on the new account row: %q", update)
 	}
 	if strings.Contains(update, "spare") || strings.Contains(update, row(2)) || strings.Contains(update, clearScreenHome) {
@@ -67,12 +67,12 @@ func TestDashboardKeepsAccountNotesInTheFooter(t *testing.T) {
 	v := newDashboardView(p, accounts, results, 0)
 	v.footer = "live quota · live banked resets"
 	frame, layout := renderDashboardFrame(v)
-	if len(layout.headerRows) != 2 || layout.headerRows[0] != 4 {
+	if len(layout.headerRows) != 2 || layout.headerRows[0] != 3 {
 		t.Fatalf("unexpected header rows: %v", layout.headerRows)
 	}
 	rows := strings.Split(frame, "\n")
-	if layout.headerRows[1]-layout.headerRows[0] != 1 || !strings.Contains(rows[len(rows)-2], "quota windows started just now") {
-		t.Fatalf("the priming note should be in the footer and accounts should use consecutive rows:\n%s", frame)
+	if layout.headerRows[1]-layout.headerRows[0] != 4 || !strings.Contains(rows[len(rows)-2], "quota windows started just now") {
+		t.Fatalf("the priming note should be in the footer and the cards should be separated by one row:\n%s", frame)
 	}
 }
 
