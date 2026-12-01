@@ -268,13 +268,13 @@ func TestDashboardOpensAndFoldsSubscriptions(t *testing.T) {
 	v := dashboardView{
 		accounts: accounts,
 		state:    State{CodexAccountID: "primary", ActiveAccounts: map[provider]string{providerAgy: "personal"}},
-		size:     termSize{rows: 30, cols: 120},
+		size:     termSize{rows: 40, cols: 120},
 	}
 	for _, a := range accounts {
 		v.results = append(v.results, UsageResult{Account: a})
 	}
 	frame, layout := renderDashboardFrame(v)
-	for _, want := range []string{"▾  Codex  Plus", "▾  Antigravity Pro", "▾  Codex Pro 100", "personal@example.com", "pro@example.com"} {
+	for _, want := range []string{"▾  Codex  Plus", "▾  Antigravity  Pro", "▾  Codex  Pro 100", "personal@example.com", "pro@example.com"} {
 		if !strings.Contains(plain(frame), want) {
 			t.Fatalf("missing %q in %q", want, frame)
 		}
@@ -298,9 +298,8 @@ func TestDashboardOpensAndFoldsSubscriptions(t *testing.T) {
 	if v.sel != 0 || !strings.Contains(plain(frame), "▸  Codex  Plus · default · primary@example.com · 2 accounts") || strings.Contains(plain(frame), "backup@example.com") {
 		t.Fatalf("left did not fold Codex: cursor=%d, frame=%q", v.sel, frame)
 	}
-	_, rest, _ := strings.Cut(plain(frame), "Antigravity Pro")
-	if !strings.Contains(rest, "5 hour") || strings.Count(frame, "5 hour") != 1 {
-		t.Fatalf("the first open group should carry the shared headings:\n%s", frame)
+	if !strings.Contains(plain(frame), "personal@example.com") || !strings.Contains(plain(frame), "work@example.com") {
+		t.Fatalf("folding Codex should leave Antigravity open:\n%s", frame)
 	}
 	press("right")
 	frame, _ = renderDashboardFrame(v)
@@ -375,7 +374,7 @@ func TestDashboardTogglesExtraAntigravityModels(t *testing.T) {
 		size:     termSize{cols: 100},
 	}
 	frame, layout := renderDashboardFrame(v)
-	if layout.headerRows[1]-layout.headerRows[0] != 1 || strings.Contains(frame, "Claude and GPT models") || !strings.Contains(frame, "m models") {
+	if layout.headerRows[1]-layout.headerRows[0] != 4 || strings.Contains(frame, "Claude and GPT models") || !strings.Contains(frame, "m models") {
 		t.Fatalf("Antigravity accounts should start compact with a models shortcut:\n%s", frame)
 	}
 	toggle := func() {
@@ -390,41 +389,37 @@ func TestDashboardTogglesExtraAntigravityModels(t *testing.T) {
 	}
 	toggle()
 	frame, layout = renderDashboardFrame(v)
-	if layout.headerRows[1]-layout.headerRows[0] != 3 {
-		t.Fatalf("only two detail rows should follow the selected account:\n%s", frame)
+	if layout.headerRows[1]-layout.headerRows[0] != 10 {
+		t.Fatalf("only the selected card should gain the two model groups:\n%s", frame)
 	}
-	plainFrame := plain(frame)
-	rows := strings.Split(plainFrame, "\n")
-	for _, want := range [][]string{
-		{"5 hour", "weekly", "banked"},
-		{a.Email, "37%  ↻  " + reset.Local().Format("02.01.2006 15:04"), "75%"},
-		{"Claude and GPT models", "90%", "42%"},
-		{"Gemini 4 Argon", "—", "100%"},
+	rows := strings.Split(plain(frame), "\n")
+	for offset, want := range [][]string{
+		{a.Email},
+		{"5 hour", "37%", "↻  " + reset.Local().Format("02.01.2006 15:04")},
+		{"weekly", "75%"},
+		{"Claude and GPT models"},
+		{"5 hour", "90%"},
+		{"weekly", "42%"},
+		{"Gemini 4 Argon"},
+		{"5 hour", "—"},
+		{"weekly", "100%"},
 	} {
-		for _, line := range rows {
-			if !strings.Contains(line, want[0]) {
-				continue
+		line := rows[layout.headerRows[0]-1+offset]
+		for _, cell := range want {
+			if !strings.Contains(line, cell) {
+				t.Fatalf("missing %q in %q", cell, line)
 			}
-			for _, cell := range want[1:] {
-				if !strings.Contains(line, cell) {
-					t.Fatalf("missing %q in %q", cell, line)
-				}
-			}
-			break
-		}
-		if strings.Count(plainFrame, want[0]) != 1 {
-			t.Fatalf("expected one row with %q in %q", want[0], frame)
 		}
 	}
 	v.size.cols = 45
 	narrow, _ := renderDashboardFrame(v)
-	if !strings.Contains(plain(narrow), "42%") || strings.Contains(plain(narrow), "↻") {
+	if !strings.Contains(plain(narrow), "42%") {
 		t.Fatalf("narrow dashboard quota: %q", narrow)
 	}
 	v.size.cols = 100
 	toggle()
 	frame, layout = renderDashboardFrame(v)
-	if layout.headerRows[1]-layout.headerRows[0] != 1 || strings.Contains(frame, "Claude and GPT models") {
+	if layout.headerRows[1]-layout.headerRows[0] != 4 || strings.Contains(frame, "Claude and GPT models") {
 		t.Fatalf("m should close the model rows again:\n%s", frame)
 	}
 	if lines := strings.Join(usageLines(r), "\n"); !strings.Contains(lines, "Gemini 4 Argon") || !strings.Contains(lines, "Gemini Models") {
@@ -457,8 +452,9 @@ func TestDashboardHighlightsActiveAccountsIndependently(t *testing.T) {
 			frame, layout := renderDashboardFrame(v)
 			rows := strings.Split(frame, "\n")
 			for i, a := range v.accounts[:2] {
-				if row := rows[layout.headerRows[i]-1]; !strings.Contains(row, green(bold(a.Name))) || !strings.Contains(row, green("80%")) {
-					t.Fatalf("the active account and its quota should be green: %q", row)
+				header, fiveHour := rows[layout.headerRows[i]-1], rows[layout.headerRows[i]]
+				if !strings.Contains(header, green(bold(a.Name))) || !strings.Contains(fiveHour, green("80%")) {
+					t.Fatalf("the active account and its quota should be green: %q, %q", header, fiveHour)
 				}
 			}
 			row := rows[layout.headerRows[sel]-1]
@@ -513,7 +509,7 @@ func TestDashboardKeepsAccountAndDefaultSelectionsSeparate(t *testing.T) {
 		t.Fatalf("the dashboard changed group order, folding, or cursor: %+v", v)
 	}
 	before, layout := renderDashboardFrame(v)
-	if !strings.Contains(plain(before), "▸  Codex Plus · default · x@example.com · 1 account") {
+	if !strings.Contains(plain(before), "▸  Codex  Plus · default · x@example.com · 1 account") {
 		t.Fatalf("missing the default marker on folded Codex: %q", before)
 	}
 	if action, _ := applyKey(&v, "d", layout, false); action != "default" {
@@ -530,8 +526,8 @@ func TestDashboardKeepsAccountAndDefaultSelectionsSeparate(t *testing.T) {
 		t.Fatalf("unexpected saved state: %+v", st)
 	}
 	after, layout := renderDashboardFrame(v)
-	agyHeading := strings.Index(after, "▾  [Antigravity] Pro · default")
-	codexHeading := strings.Index(plain(after), "▸  Codex Plus · x@example.com · 1 account")
+	agyHeading := strings.Index(after, "▾ [Antigravity] Pro · default")
+	codexHeading := strings.Index(plain(after), "▸  Codex  Plus · x@example.com · 1 account")
 	if agyHeading < 0 || codexHeading < agyHeading || v.accounts[v.sel].ID != work.ID {
 		t.Fatalf("unexpected frame or cursor after setting the default: %q", after)
 	}

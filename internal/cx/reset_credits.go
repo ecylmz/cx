@@ -2,7 +2,9 @@ package cx
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,6 +21,41 @@ type BankedReset struct {
 	ExpiresAt   string `json:"expires_at,omitempty"`
 	Title       string `json:"title,omitempty"`
 	Description string `json:"description,omitempty"`
+}
+
+func redeemCodexReset(p paths, a Account, reset BankedReset) (string, error) {
+	if a.provider() != providerCodex || strings.TrimSpace(reset.ID) == "" {
+		return "", errors.New("select a Codex banked reset")
+	}
+	if at, ok := bankedExpiry(reset.ExpiresAt); ok && !at.After(time.Now()) {
+		return "", errors.New("the reset has expired")
+	}
+	key, err := newID()
+	if err != nil {
+		return "", err
+	}
+	params := struct {
+		CreditID       string `json:"creditId"`
+		IdempotencyKey string `json:"idempotencyKey"`
+	}{CreditID: reset.ID, IdempotencyKey: key}
+	var result struct {
+		Outcome string `json:"outcome"`
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), usageTimeout)
+	defer cancel()
+	if err := callCodexAppServer(ctx, p, a, "account/rateLimitResetCredit/consume", params, &result); err != nil {
+		return "", err
+	}
+	switch result.Outcome {
+	case "reset", "alreadyRedeemed":
+		return "Banked reset used", nil
+	case "nothingToReset":
+		return "No eligible quota window to reset", nil
+	case "noCredit":
+		return "Banked reset is no longer available", nil
+	default:
+		return "", errors.New("unknown reset outcome")
+	}
 }
 
 type directResetCreditsPayload struct {

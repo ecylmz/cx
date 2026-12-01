@@ -45,7 +45,7 @@ func TestSelectionUpdateOnlyTouchesTheTwoAffectedBlocks(t *testing.T) {
 			t.Fatalf("selection update missing %q: %q", want, update)
 		}
 	}
-	if strings.Count(update, "▌") != 1 || !strings.Contains(update, "▌  backup@example.com") {
+	if strings.Count(update, "▌") != 3 || !strings.Contains(update, "▌  backup@example.com") {
 		t.Fatalf("selection update should draw the cursor on the new account row: %q", update)
 	}
 	if strings.Contains(update, "spare") || strings.Contains(update, row(2)) || strings.Contains(update, clearScreenHome) {
@@ -67,12 +67,33 @@ func TestDashboardKeepsAccountNotesInTheFooter(t *testing.T) {
 	v := newDashboardView(p, accounts, results, 0)
 	v.footer = "live quota · live banked resets"
 	frame, layout := renderDashboardFrame(v)
-	if len(layout.headerRows) != 2 || layout.headerRows[0] != 4 {
+	if len(layout.headerRows) != 2 || layout.headerRows[0] != 3 {
 		t.Fatalf("unexpected header rows: %v", layout.headerRows)
 	}
 	rows := strings.Split(frame, "\n")
-	if layout.headerRows[1]-layout.headerRows[0] != 1 || !strings.Contains(rows[len(rows)-2], "quota windows started just now") {
-		t.Fatalf("the priming note should be in the footer and accounts should use consecutive rows:\n%s", frame)
+	if layout.headerRows[1]-layout.headerRows[0] != 4 || !strings.Contains(rows[len(rows)-2], "quota windows started just now") {
+		t.Fatalf("the priming note should be in the footer and the cards should be separated by one row:\n%s", frame)
+	}
+}
+
+func TestSelectingAnotherAccountShowsItsErrorAfterReset(t *testing.T) {
+	for _, key := range []string{"down", "tab"} {
+		t.Run(key, func(t *testing.T) {
+			v := layoutTestView(t, 2, 0, termSize{rows: 25, cols: 100})
+			if key == "tab" {
+				v.accounts[1].Subscription = agyPro
+				v.results[1].Account = v.accounts[1]
+			}
+			const signIn = "sign-in expired · run cx relogin account1"
+			v.results[1].SignInExpired = true
+			v.results[1].Err = signIn
+			v.resetNotice = "Banked reset used"
+			_, layout := renderDashboardFrame(v)
+			out := plain(captureStdout(t, func() { applyKey(&v, key, layout, false) }))
+			if !strings.Contains(out, signIn) || strings.Contains(out, "Banked reset used") {
+				t.Fatalf("the footer should show the newly selected account's error:\n%s", out)
+			}
+		})
 	}
 }
 
