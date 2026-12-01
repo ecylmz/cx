@@ -80,7 +80,7 @@ The dashboard groups account cards by subscription. If you have one subscription
 
 Each card shows the email address and the quota for Codex or Gemini Models. If the email address is unavailable, the card shows the account name. Codex cards also show banked resets. When there is room, the quota rows show bars and the banked row shows a 30-day axis.
 
-The `↻` symbol marks a reset or expiry. The countdown uses days, hours, and minutes, such as `1d 2h 3m`. On narrow screens, the countdown has priority over the date. Yellow marks the next reset among the 5-hour windows and among the weekly windows.
+The `↻` symbol marks a reset or expiry. The countdown uses days, hours, and minutes, such as `1d 2h 3m`. On narrow screens, the countdown has priority over the date. Yellow highlights the countdown to the next weekly quota reset.
 
 A yellow `◷` marks an account if its weekly quota resets or a banked reset expires in the next 24 hours.
 

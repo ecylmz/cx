@@ -216,7 +216,7 @@ func main() {
 	row = c.draw(row+2, account{
 		email: "work@example.com", active: true,
 		fields: []field{
-			quota("5 hour", 78, "23.11.2026 15:20", "1h", true),
+			quota("5 hour", 78, "23.11.2026 15:20", "1h", false),
 			quota("weekly", 92, "27.11.2026 10:00", "3d 19h 40m", false),
 		},
 	})

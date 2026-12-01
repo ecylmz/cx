@@ -18,7 +18,7 @@ const (
 type cardLayout struct {
 	barWidth, valueWidth, windowWidth int
 	now                               time.Time
-	nextFiveHour, nextWeekly          int64
+	nextWeekly                        int64
 }
 
 func newCardLayout(cols int, results []UsageResult, now time.Time) cardLayout {
@@ -103,10 +103,7 @@ func futureQuotaReset(u *WeeklyUsage, now time.Time) int64 {
 	return u.ResetsAt
 }
 
-func (c *cardLayout) includeResets(group quotaGroup) {
-	if at := futureQuotaReset(group.FiveHour, c.now); at > 0 && (c.nextFiveHour == 0 || at < c.nextFiveHour) {
-		c.nextFiveHour = at
-	}
+func (c *cardLayout) includeWeeklyReset(group quotaGroup) {
 	if at := futureQuotaReset(&group.Weekly, c.now); at > 0 && (c.nextWeekly == 0 || at < c.nextWeekly) {
 		c.nextWeekly = at
 	}
@@ -219,7 +216,7 @@ func (c cardLayout) rows(r UsageResult, dateLayout string, expanded, active, sel
 	account, details := dashboardQuotaGroups(r, expanded)
 	quota := func(group quotaGroup) dashboardQuotaRow {
 		return dashboardQuotaRow{
-			label: group.Name, fiveHour: window(group.FiveHour, c.nextFiveHour), weekly: window(&group.Weekly, c.nextWeekly),
+			label: group.Name, fiveHour: window(group.FiveHour, 0), weekly: window(&group.Weekly, c.nextWeekly),
 		}
 	}
 	var rows []dashboardQuotaRow

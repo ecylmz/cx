@@ -672,9 +672,9 @@ func renderDashboardFrame(v dashboardView) (string, dashboardLayout) {
 			continue
 		}
 		account, details := dashboardQuotaGroups(r, v.expandedModels[r.Account.ID])
-		cards.includeResets(account)
+		cards.includeWeeklyReset(account)
 		for _, group := range details {
-			cards.includeResets(group)
+			cards.includeWeeklyReset(group)
 		}
 	}
 	grouped := v.hasSubscriptionGroups()

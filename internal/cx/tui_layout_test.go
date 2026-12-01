@@ -313,7 +313,7 @@ func TestBankedScreenListsAccountsAndCloses(t *testing.T) {
 	})
 }
 
-func TestCardsShowDatesAndHighlightTheNextResetInEachWindow(t *testing.T) {
+func TestCardsShowDatesAndHighlightTheNextWeeklyReset(t *testing.T) {
 	old := useColor
 	useColor = true
 	defer func() { useColor = old }()
@@ -338,7 +338,7 @@ func TestCardsShowDatesAndHighlightTheNextResetInEachWindow(t *testing.T) {
 
 	frame, layout := renderDashboardFrame(v)
 	rows := strings.Split(frame, "\n")
-	for i, wanted := range [][2]string{{}, {"40m"}, {"40m", "2d 4h 3m"}, {}, {}} {
+	for i, wanted := range [][2]string{{}, {}, {"", "2d 4h 3m"}, {}, {}} {
 		for offset, want := range wanted {
 			row := rows[layout.headerRows[i]+offset]
 			if want == "" {
