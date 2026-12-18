@@ -45,10 +45,10 @@ func TestNarrowDashboardKeepsTheRelativeResetTime(t *testing.T) {
 	useColor = false
 	defer func() { useColor = old }()
 
-	v := layoutTestView(t, 1, 0, termSize{cols: 76})
-	v.results[0].Usage.ResetsAt = time.Now().Add(2*time.Hour + 30*time.Minute).Unix()
+	v := layoutTestView(t, 1, 0, termSize{cols: 40})
+	v.results[0].Usage.ResetsAt = time.Now().Add(2*time.Hour + 30*time.Minute + 30*time.Second).Unix()
 	frame, _ := renderDashboardFrame(v)
-	if !strings.Contains(frame, "90%  ↻  in 2h") {
+	if !strings.Contains(frame, "2h 30m") {
 		t.Fatalf("narrow dashboard should keep the countdown in the weekly column:\n%s", frame)
 	}
 }

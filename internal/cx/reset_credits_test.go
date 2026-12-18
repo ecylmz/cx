@@ -1,6 +1,7 @@
 package cx
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,82 @@ import (
 	"testing"
 	"time"
 )
+
+func TestDashboardRedeemsTheReviewedCodexResetAndRefreshesItsAccount(t *testing.T) {
+	p := makeTestPaths(t)
+	a := Account{ID: "reviewed", Name: "reviewed", AccountID: "acct"}
+	other := Account{ID: "other", Name: "other"}
+	writeTestAccount(t, p, a)
+	record := filepath.Join(t.TempDir(), "request.json")
+	t.Setenv("CX_TEST_RESET_REQUEST", record)
+	t.Setenv("CX_TEST_RESET_ACCOUNT", p.accountDir(a.ID))
+	bin := t.TempDir()
+	script := `#!/bin/sh
+[ "$1" = app-server ] && [ "$CODEX_HOME" = "$CX_TEST_RESET_ACCOUNT" ] || exit 1
+IFS= read -r initialize
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r initialized
+IFS= read -r request
+printf '%s\n' "$request" > "$CX_TEST_RESET_REQUEST"
+printf '%s\n' '{"id":2,"result":{"outcome":"reset"}}'
+`
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	resetAt := time.Now().Add(3 * 24 * time.Hour).Unix()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("ChatGPT-Account-Id") != a.AccountID {
+			t.Errorf("unexpected refresh: %s %s", r.Method, r.URL.Path)
+		}
+		if _, err := os.Stat(record); err != nil {
+			t.Errorf("refresh started before redemption: %v", err)
+		}
+		switch r.URL.Path {
+		case "/usage":
+			fmt.Fprintf(w, `{"rate_limit":{"secondary_window":{"used_percent":0,"limit_window_seconds":604800,"reset_at":%d}}}`, resetAt)
+		case "/banked":
+			fmt.Fprint(w, `{"available_count":0,"credits":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	oldUsage, oldCredits, oldClient := directUsageEndpoint, directResetCreditsEndpoint, directUsageHTTPClient
+	directUsageEndpoint, directResetCreditsEndpoint, directUsageHTTPClient = server.URL+"/usage", server.URL+"/banked", server.Client()
+	t.Cleanup(func() {
+		directUsageEndpoint, directResetCreditsEndpoint, directUsageHTTPClient = oldUsage, oldCredits, oldClient
+	})
+
+	reset := BankedReset{ID: "reviewed-reset", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)}
+	v := newDashboardView(p, []Account{other, a}, []UsageResult{
+		{Account: other, Usage: WeeklyUsage{UsedPercent: 80}},
+		{Account: a, Usage: WeeklyUsage{UsedPercent: 90}, BankedLoaded: true, BankedResets: []BankedReset{reset}},
+	}, 0)
+	v.redeem = bankedChoice{account: a, reset: reset}
+	out := captureStdout(t, func() { redeemDashboardReset(p, &v) })
+	if !strings.Contains(out, "Banked reset used") || v.results[1].Usage.ResetsAt != resetAt || len(v.results[1].BankedResets) != 0 || v.results[0].Usage.UsedPercent != 80 {
+		t.Fatalf("the review should refresh only the account whose reset was used: %+v\n%s", v.results, out)
+	}
+	var request struct {
+		Method string `json:"method"`
+		Params struct {
+			CreditID       string `json:"creditId"`
+			IdempotencyKey string `json:"idempotencyKey"`
+		} `json:"params"`
+	}
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &request); err != nil {
+		t.Fatal(err)
+	}
+	if request.Method != "account/rateLimitResetCredit/consume" || request.Params.CreditID != reset.ID || request.Params.IdempotencyKey == "" {
+		t.Fatalf("unexpected redemption request: %+v", request)
+	}
+}
 
 func TestFetchBankedResetsDirectUsesCodexBackendContract(t *testing.T) {
 	p := makeTestPaths(t)
@@ -133,17 +210,22 @@ func TestBankedDetailRowShowsExpiry(t *testing.T) {
 	defer func() { useColor = oldColor }()
 
 	now := time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC)
-	row := bankedDetailRow(BankedReset{ID: "a", ExpiresAt: "2026-08-24T12:00:00Z"}, now)
-	if !strings.Contains(row, "24.08.2026 15:00") && !strings.Contains(row, "24.08.2026 12:00") {
+	reset := BankedReset{ID: "a", ExpiresAt: "2026-08-24T14:03:00Z"}
+	row := bankedDetailRow(reset, now, 0)
+	expiry := time.Date(2026, 8, 24, 14, 3, 0, 0, time.UTC).Local()
+	if !strings.Contains(row, expiry.Format("02.01.2006 15:04")) {
 		t.Fatalf("detail row=%q", row)
 	}
-	if !strings.Contains(row, "in 3d") {
+	if !strings.HasSuffix(row, " · 3d 2h 3m") {
 		t.Fatalf("detail row=%q", row)
 	}
-	if past := bankedDetailRow(BankedReset{ID: "a", ExpiresAt: "2026-08-20T12:00:00Z"}, now); !strings.Contains(past, "expired") {
+	if narrow := bankedDetailRow(reset, now, 14); narrow != "●  3d 2h 3m" {
+		t.Fatalf("narrow detail row=%q", narrow)
+	}
+	if past := bankedDetailRow(BankedReset{ID: "a", ExpiresAt: "2026-08-20T12:00:00Z"}, now, 0); !strings.Contains(past, "expired") {
 		t.Fatalf("a reset already gone should say so: %q", past)
 	}
-	if undated := bankedDetailRow(BankedReset{ID: "a"}, now); !strings.Contains(undated, "expires unknown") {
+	if undated := bankedDetailRow(BankedReset{ID: "a"}, now, 0); !strings.Contains(undated, "expires unknown") {
 		t.Fatalf("undated row=%q", undated)
 	}
 }
@@ -155,14 +237,15 @@ func TestBankedDashboardLineStaysOneLine(t *testing.T) {
 	defer func() { useColor = oldColor }()
 
 	now := time.Now()
+	const offset = 3*time.Hour + 15*time.Minute + 30*time.Second
 	resets := []BankedReset{{ID: "expired", ExpiresAt: now.Add(-time.Hour).Format(time.RFC3339)}}
 	for i := 12; i > 0; i-- {
 		resets = append(resets, BankedReset{
 			ID:        fmt.Sprint(i),
-			ExpiresAt: now.Add(time.Duration(i)*48*time.Hour + 3*time.Hour + 15*time.Minute).Format(time.RFC3339),
+			ExpiresAt: now.Add(time.Duration(i)*48*time.Hour + offset).Format(time.RFC3339),
 		})
 	}
-	v := layoutTestView(t, 2, 0, termSize{cols: 120})
+	v := layoutTestView(t, 2, 0, termSize{cols: 130})
 	v.dateLayout = "2006-01-02 15:04"
 	v.results[0].BankedLoaded = true
 	v.results[0].BankedResets = resets
@@ -170,21 +253,20 @@ func TestBankedDashboardLineStaysOneLine(t *testing.T) {
 	v.results[1].BankedResets = resets[len(resets)-1:]
 	frame, layout := renderDashboardFrame(v)
 	lines := strings.Split(frame, "\n")
-	line := lines[layout.headerRows[0]-1]
-	_, quotas, _ := strings.Cut(line, v.accounts[0].Email)
-	expiry := now.Add(48*time.Hour + 3*time.Hour + 15*time.Minute).Local()
+	line := lines[layout.headerRows[0]+2]
+	expiry := now.Add(48*time.Hour + offset).Local()
 	date := expiry.Format(v.dateLayout)
-	if !strings.Contains(quotas, "12 left") || !strings.Contains(quotas, date+" · in 2d 3h") {
-		t.Fatalf("expected the banked count, first future expiry, and countdown on the account row: %q", line)
+	if !strings.Contains(line, "12 left") || !strings.Contains(line, date+" · 2d 3h 15m") {
+		t.Fatalf("expected the banked count, first future expiry, and countdown on the banked row: %q", line)
 	}
-	if got, want := cellIndex(lines[layout.headerRows[1]-1], date), cellIndex(line, date); got != want {
+	if got, want := cellIndex(lines[layout.headerRows[1]+2], date), cellIndex(line, date); got != want {
 		t.Fatalf("the expiry dates should align across different counts:\n%s", frame)
 	}
 	v.size.cols = 70
 	frame, layout = renderDashboardFrame(v)
-	line = strings.Split(frame, "\n")[layout.headerRows[0]-1]
-	if !strings.Contains(line, "12 left") || !strings.Contains(line, expiry.Format("01-02 15:04")) {
-		t.Fatalf("expected the count and a shorter expiry date in a narrow terminal: %q", line)
+	line = strings.Split(frame, "\n")[layout.headerRows[0]+2]
+	if !strings.Contains(line, "12 left") || !strings.Contains(line, "2d 3h 15m") {
+		t.Fatalf("expected the count and full countdown in a narrow terminal: %q", line)
 	}
 }
 
@@ -323,35 +405,6 @@ func TestBankedLineNamesUndatedResets(t *testing.T) {
 	if !strings.Contains(line, "2 left · 1?") {
 		t.Fatalf("line=%q", line)
 	}
-	if narrow := dashboardBankedSummary(UsageResult{BankedLoaded: true, BankedResets: resets}, now, 8, "2006-01-02 15:04", "01-02 15:04"); narrow != "2 · 1?" {
-		t.Fatalf("narrow banked count=%q", narrow)
-	}
-}
-
-func TestBankedSummaryShortensItsCountdownToFit(t *testing.T) {
-	oldColor := useColor
-	useColor = false
-	defer func() { useColor = oldColor }()
-
-	now := time.Now().Truncate(time.Second)
-	r := UsageResult{BankedLoaded: true, BankedResets: []BankedReset{
-		{ID: "a", ExpiresAt: now.Add(6*24*time.Hour + 15*time.Hour).Format(time.RFC3339)},
-		{ID: "b", ExpiresAt: now.Add(20 * 24 * time.Hour).Format(time.RFC3339)},
-	}}
-	const full, short = "2006-01-02 15:04", "01-02 15:04"
-	expiry := now.Add(6*24*time.Hour + 15*time.Hour).Local()
-	for _, sample := range []struct {
-		width int
-		want  string
-	}{
-		{38, "2 left   " + expiry.Format(full) + " · in 6d 15h"},
-		{29, "2 left   " + expiry.Format(short) + " · in 6d"},
-		{8, "2 left"},
-	} {
-		if got := dashboardBankedSummary(r, now, sample.width, full, short); got != sample.want {
-			t.Fatalf("width %d: got %q, want %q", sample.width, got, sample.want)
-		}
-	}
 }
 
 // A reset whose expiry has passed is gone: the dashboard's ticker keeps redrawing
@@ -367,17 +420,10 @@ func TestExpiredResetsLeaveTheWholeBankedLine(t *testing.T) {
 	}
 	r := UsageResult{BankedLoaded: true, BankedResets: []BankedReset{at(-2 * time.Hour), at(10 * 24 * time.Hour)}}
 
-	const full, short = "2006-01-02 15:04", "01-02 15:04"
-	if summary := dashboardBankedSummary(r, now, 38, full, short); !strings.HasPrefix(summary, "1 left") || !strings.HasSuffix(summary, " · in 10d") {
-		t.Fatalf("expired reset should be off the count: %q", summary)
-	}
 	if lines := bankedStatusLines(r, "  "); len(lines) != 2 || strings.Count(lines[0], bankedPip) != 1 {
 		t.Fatalf("status should list the axis and the one live reset: %q", lines)
 	}
 	gone := UsageResult{BankedLoaded: true, BankedResets: []BankedReset{at(-2 * time.Hour)}}
-	if summary := dashboardBankedSummary(gone, now, 12, full, short); summary != "0 left" {
-		t.Fatalf("expired resets should count as zero: %q", summary)
-	}
 	if lines := bankedStatusLines(gone, "  "); len(lines) != 0 {
 		t.Fatalf("nothing left should render nothing in status: %q", lines)
 	}

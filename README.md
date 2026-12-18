@@ -4,7 +4,7 @@ A small account switcher for Codex and Antigravity on macOS and Linux.
 
 Switch between accounts and see live quota and reset times in one dashboard.
 
-![cx dashboard with aligned quota columns for Antigravity and Codex](assets/cx-dashboard.svg)
+![cx dashboard with account cards for Antigravity and Codex](assets/cx-dashboard.svg)
 
 ## Install
 
@@ -76,11 +76,17 @@ cx version
 
 ### Dashboard
 
-The dashboard groups accounts by subscription. If you have one subscription, the dashboard shows a single list. If you have more than one, groups start open and appear in alphabetical order. A cyan bar marks the selected row. A green name marks the active account for each provider. Outside the selected row, the active account also has a green dot.
+The dashboard groups account cards by subscription. If you have one subscription, the dashboard shows a single list. If you have more than one, groups start open and appear in alphabetical order. A cyan bar runs along the selected card. A green name marks the active account for each provider. An active account also has a green dot when you select a different card.
 
-Each account uses one row by default. The row shows the email address and the quota for Codex or Gemini Models. If the email address is unavailable, the row shows the account name. A blank line separates groups and follows each open group heading. The table shows one set of `5 hour`, `weekly`, and `banked` headings. The `↻` symbol marks the reset time.
+Each card shows the email address and the quota for Codex or Gemini Models. If the email address is unavailable, the card shows the account name. Codex cards also show banked resets. When there is room, the quota rows show bars and the banked row shows a 30-day axis.
+
+The `↻` symbol marks a reset or expiry. The countdown uses days, hours, and minutes, such as `1d 2h 3m`. On narrow screens, the countdown has priority over the date. Yellow highlights the countdown to the next weekly quota reset.
+
+A yellow `◷` marks an account if its weekly quota resets or a banked reset expires in the next 24 hours.
 
 Press `m` on an Antigravity account to show its other model groups below the account row. Press `m` again to hide them.
+
+If some card rows are hidden, press `↑` or `↓` to scroll through them.
 
 Press `Tab` to move to the next subscription. After the last subscription, `Tab` returns to the first.
 
@@ -166,13 +172,15 @@ The dashboard and `cx status` start unused Codex quota windows with a minimal re
 
 ### Banked resets
 
-The `banked` column shows how many Codex resets remain. If there is room, it shows the earliest known expiry and the time left. If any resets remain, press `b` for the full dates. `cx status` shows the dates and a 30-day timeline.
+The `banked` row shows how many Codex resets remain. If there is room, it shows the earliest known expiry and the time left. `cx status` shows the dates and a 30-day axis.
+
+To use a Codex banked reset, install a Codex CLI version that supports reset redemption. Press `b` to open the list. Use `↑` or `↓` to select a reset. Press `Enter` to review the account and expiry. Press `y` to use the reset or `Esc` to go back. The dashboard refreshes the account after the request.
 
 ```
 banked  ─────┼●───┼────┼────┼─       1 left   next in 8d 23h
 ```
 
-The timeline uses the same scale across Codex accounts. A mark turns yellow within a week of expiry and red within a day. A cell with more than one reset shows `◉`. In full output, `2 left · 1?` means that one of two resets has an unknown expiry date.
+The axis uses the same scale across Codex accounts. A mark turns yellow within a week of expiry and red within a day. A cell with more than one reset shows `◉`. The count `2 left · 1?` means that one of two resets has an unknown expiry date.
 
 ## Build from source
 
